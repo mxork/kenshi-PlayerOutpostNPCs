@@ -1,0 +1,4 @@
+Player Outpost NPCs is free software under the GNU General Public License, version 3
+(see LICENSE).
+
+Source code: https://github.com/mxork/kenshi-PlayerOutpostNPCs

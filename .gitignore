@@ -1,0 +1,13 @@
+CLAUDE.md
+TESTING.md
+PUBLIC.md
+build/
+re/
+testlogs/
+graft/
+# copied into mod/ by build.sh
+mod/*.dll
+mod/LICENSE
+mod/settings.ini
+steam_description.txt
+__pycache__/

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#1d1a16"/>
+  <g font-family="DejaVu Sans" font-weight="bold" text-anchor="middle">
+    <text x="256" y="200" font-size="60" fill="#d9c9a3">Player</text>
+    <text x="256" y="275" font-size="60" fill="#d9c9a3">Outpost</text>
+    <text x="256" y="350" font-size="60" fill="#d9c9a3">NPCs</text>
+    <text x="256" y="430" font-size="26" fill="#8a8069">RE_Kenshi plugin</text>
+  </g>
+</svg>

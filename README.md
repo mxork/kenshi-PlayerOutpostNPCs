@@ -1,0 +1,120 @@
+# Player Outpost NPCs
+
+A Kenshi plugin for [RE_Kenshi](https://github.com/BFrizzleFoShizzle/RE_Kenshi)
+that moves NPCs into the buildings of your own outposts: shopkeepers, barmen,
+doctors, guards, farmers, whoever. Pick a faction, a squad and an interior,
+and they move in, furnish the place and get on with their lives. Buy and sell
+at your own general store, or put a bar in your base.
+
+There are a lot of mods from the before times (before RE_Kenshi) that did their
+best to hack outpost NPCs into the game, but they're not great, because vanilla
+Kenshi tries really hard to revert the ownership of buildings to the player
+faction. That behavior is disabled. Now you can have residents from other factions
+in your base, the same way that vanilla towns have Shinobi Thieves or Machinists.
+
+There are no dialog trees or gameplay built around this feature. Just a button
+which magically spawns the NPC into the building and assigns ownership.
+If someone wants to write a mod like [Player Town Settlers](https://steamcommunity.com/sharedfiles/filedetails/?id=816282176)
+that uses this mod as a dependency, let me know and I'll add an API for it.
+
+I am a programmer and I've written mods the old-fashioned way, but this was
+mostly written with Claude. I still test and vet the design manually, so feel
+free to blast any decisions I made knowing there's an (in)competent human to
+blame.
+
+## Requirements
+
+- Kenshi 1.0.65
+- [RE_Kenshi](https://github.com/BFrizzleFoShizzle/RE_Kenshi)
+
+## How to use
+
+Select a building in one of your outposts and click the **Add resident** button
+in the lower left of the screen. It opens a picker:
+
+- **Faction.** Any real faction with someone to offer. Tick boxes show or hide
+  allied, neutral and hostile factions. Yes, hostile factions will attack you.
+  Normal faction relations apply.
+- **Building.** What the FCS building designation will be: shop, bar, hospital,
+  barracks, residential, etc.
+- **Squad.** List of squad types for that faction and building designation.
+- **Interior.** One of the game's interior presets for this building type,
+  defaulting to the squad's own. The number is how many of that faction's towns
+  use that squad with that interior, so you can pick an appropriate one. Choose
+  **NONE** to keep the furniture that's already built, but make sure the
+  building has what the squad needs (like, a shopcounter for a merchant).
+- **Squad composition.** Control how many NPCs are created as part of the
+  squad. Do you want shopkeepers in your town to have their own guards? Maybe,
+  maybe not. Your call.
+
+Press **Add**. The building is handed to that faction, furnished from the
+preset, and the squad moves in. Shopkeepers trade, using the preset's shop
+counters.
+
+To undo it, select the building and press **Evict**. The residents and their
+housemates leave, the building is yours again, and a preset's furniture and
+the shop's own stock and items go with them. Your own furniture stays.
+
+## Limitations
+
+The number one limitation is the NPC squads use their default AI packages.
+These *mostly* work fine, but I make no guarantees that spawned squads
+won't stand aimlessly or act bizarrely because their AI is confused by their
+new home. Evict them and try a different squad type. Or mod in a new squad
+type with compatible AI packages.
+
+Some other details:
+
+- **Opening hours.** Residents behave as they do in their own towns.
+  Shopkeepers lock up at night, and guards will tell you to leave.
+- **Presets replace your furniture.** Choosing a preset clears the building's
+  furniture first; what was in it falls on the floor. Choose NONE to keep it.
+- **Bar patrons.** The town does not send regulars to a bar you add: those
+  come from a town's own lists. Travellers may look for bars in the towns they
+  visit.
+- **Squad faction** Some squads belong to a faction of their
+  own: "farm shop UC" is Free Traders' even in an Empire Peasants town, so it
+  comes out as Free Traders whichever faction you picked it under.
+
+## Settings
+
+Options, MODS tab, **Outpost NPCs settings**:
+
+| setting | default |
+| --- | --- |
+| Show add resident/evict buttons | on |
+| Debug logging (to `RE_Kenshi_log.txt`) | off |
+
+They are saved to `settings.ini` in the mod's folder.
+
+## Feedback
+
+Leave me a comment on the Steam workshop if you love it or if something is
+broken. If you can, turn on debug logging in the settings, and include the
+relevant lines in a bug report. Lines should look like this:
+
+```
+98.136 PlayerOutpostNPCs: PON {"e":"add", ...}
+```
+
+## Building
+
+`./build.sh` builds on Linux with the Visual C++ 2010 x64 compiler running under
+Wine, and copies the DLL into `mod/`, the folder to install
+(`tools/install.sh`). It expects a toolchain directory
+(default `~/.local/share/kenshi-toolchain`, override with `TOOLCHAIN=`):
+
+- `msroot/`: the VC++ 2010 compiler, headers and libraries unpacked from the
+  Windows SDK 7.1
+- `deps/`: [KenshiLib_Examples_deps](https://github.com/BFrizzleFoShizzle/KenshiLib_Examples_deps),
+  providing KenshiLib and Boost 1.60.0
+- `wineprefix/`: a Wine prefix for the compiler
+
+`tools/check_imports.py` checks the DLL's imports against the game's DLLs.
+`TRACE=1 ./build.sh` adds the traces used to investigate the game's behaviour.
+
+Source: <https://github.com/mxork/kenshi-PlayerOutpostNPCs>
+
+## License
+
+[GPLv3](LICENSE).

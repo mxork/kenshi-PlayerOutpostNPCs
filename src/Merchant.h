@@ -1,0 +1,78 @@
+// Putting a merchant into a player building and taking them out again.
+// Main thread only.
+#pragma once
+
+#include <string>
+#include <vector>
+
+class Building;
+
+namespace merchant
+{
+    // what the buttons offer for this building
+    bool offerAdd(Building* b);
+    bool offerEvict(Building* b);
+
+    // given to a merchant this session
+    bool converted(Building* b);
+
+    // a choice in the picker: id (squad template ID or preset name; "" for
+    // NONE) and what is shown
+    struct Option
+    {
+        std::string id;
+        std::string label;
+    };
+    // factions by name: real ones with a merchant, not the player's; allied
+    // (allies of the player), neutral (neither) and hostile (enemies) only if
+    // asked
+    void factionOptions(bool showAllied, bool showNeutral, bool showHostile,
+        std::vector<Option>& out, int& chosen);
+    // building roles (BuildingDesignation, id = the number) with squads for
+    // this faction, Shop first; label "Shop (12)"
+    void designationOptions(const std::string& faction, std::vector<Option>& out, int& chosen);
+    // squad templates of that role for the faction: placed by its towns, or
+    // its own with a role; by name; chosen = the default
+    void squadOptions(const std::string& faction, int designation, std::vector<Option>& out,
+        int& chosen);
+    // the squad's "public day" (true if it has none)
+    bool publicByDefault(const std::string& squadId);
+    // "NONE" first, then the building's interior presets; chosen = default
+    void presetOptions(Building* b, std::vector<Option>& out, int& chosen);
+
+    // how many towns of the faction place the squad in a building with this
+    // interior (the squad's own "layout interior"; 0 for any other)
+    int combinationCount(const std::string& faction, const std::string& squadId,
+        const std::string& preset);
+    // the squad's own "layout interior" among presets (index), or -1
+    int compatiblePreset(const std::string& squadId, const std::vector<Option>& presets);
+    // what a squad is made of: the leader (text), then one slot per random
+    // characters / "squad" / "squad2" / "animals" entry, with the template's
+    // range (slots in the order createRandomSquad uses)
+    struct Slot
+    {
+        std::string role;   // "Random", "Squad 1", "Animal 1", ...
+        std::string label;  // the character type
+        std::string id;     // its record's string ID ("" for random characters)
+        int low;
+        int high;
+    };
+    void squadSlots(const std::string& squadId, std::string& leader, std::vector<Slot>& out);
+
+    // preset "" keeps the furniture; counts: per slot, -1 = as the template
+    // decides; faction: the chosen one, for squads without their own;
+    // designation: a BuildingDesignation; public as the squad's "public day"
+    void add(Building* b, const std::string& squadId, const std::string& preset,
+        const std::vector<int>& counts, const std::string& faction, int designation);
+    void evict(Building* b);
+
+    // logs the selected building once each time the selection changes
+    void selected(Building* b);
+
+    // hooks RootObjectFactory::createBuilding (keeps merchant owners on load)
+    // and createRandomSquad (applies the chosen counts)
+    void install();
+
+    // follow-up snapshots of buildings acted on
+    void frame();
+}
