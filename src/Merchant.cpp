@@ -311,6 +311,40 @@ namespace
         __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
 
+    // Furniture gets the house's faction from Building::setFaction (0x556ec0
+    // passes it to the interior's objects), but a preset's furniture is spawned
+    // after setupLevelData's setFaction (run 6: 3 pieces at add_setup, 60 at
+    // add_populated) and comes out with the town's faction: in a player
+    // outpost the player's (user, 2026-12-07). Each piece whose faction is not
+    // f is given f, and the player's ownerships drop it (or, for the player,
+    // take it). every: all pieces (evict: setFaction has already passed the
+    // player's faction on, but the ownerships have not taken them back).
+    int claimFurniture(Building* b, Faction* f, const char* when, bool every = false)
+    {
+        if (!b || !f)
+            return 0;
+        Faction* player = playerFaction();
+        lektor<Building*> all;
+        b->findAllFurnitureWithFunction(all, BF_ANY);
+        int changed = 0, wasPlayer = 0, ownedChanged = 0;
+        for (uint32_t i = 0; i < all.size(); ++i)
+        {
+            Building* piece = all[i];
+            if (!piece || (!every && piece->getFaction() == f))
+                continue;
+            if (piece->isThePlayer())
+                ++wasPlayer;
+            if (sehSetFaction(piece, f))
+                ++changed;
+            if (player && squads::own(player->factionOwnerships, hand(piece), f == player))
+                ++ownedChanged;
+        }
+        ponlog::event(LogLine("furniture_owner").s("when", when).s("building", b->getName())
+            .s("faction", factionName(f)).i("furniture", static_cast<long>(all.size()))
+            .i("were_player", wasPlayer).i("changed", changed).i("ownerships", ownedChanged));
+        return changed;
+    }
+
     void ownLayoutItems(Building* b, const char* when)
     {
         std::vector<hand> items;
@@ -1030,6 +1064,46 @@ namespace
             .b("player_after", b->isThePlayer()));
         if (!isOurs(b))
             s_ours.push_back(h);
+        // furniture loaded before the house got its owner back
+        claimFurniture(b, owner, "load");
+    }
+
+    Building* sehFurnitureParent(Building* piece)
+    {
+        __try { return piece->furnitureParentBuilding(); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return NULL; }
+    }
+
+    // Furniture of one of our houses, created after the house (a reload loads
+    // the house first: run of 2026-12-07, 0 pieces at load_owner) and given
+    // the player's faction: the house's. The house is isIndoorsOf if passed,
+    // else furnitureParentBuilding (whichever the loader sets: logged).
+    void createdFurniture(Building* piece, Layout* furnitureOf, Building* isIndoorsOf,
+        GameSaveState* saveState)
+    {
+        if (!piece->isThePlayer() || s_ours.empty())
+            return;
+        Building* parent = sehFurnitureParent(piece);
+        Building* inside = NULL;
+        if (!isIndoorsOf && !parent)
+        {
+            const hand& in = piece->isIndoors();
+            inside = in.isValid() ? in.getBuilding() : NULL;
+        }
+        Building* house = isIndoorsOf ? isIndoorsOf : parent ? parent : inside;
+        if (!house || house == piece || !isOurs(house) || house->isThePlayer())
+            return;
+        Faction* f = house->getFaction();
+        Faction* player = playerFaction();
+        bool set = sehSetFaction(piece, f);
+        bool disowned = player && squads::own(player->factionOwnerships, hand(piece), false);
+        ponlog::event(LogLine("load_furniture").s("building", house->getName())
+            .s("piece", piece->getName()).s("faction", factionName(f))
+            .b("furniture_of", furnitureOf != NULL).b("indoors_of", isIndoorsOf != NULL)
+            .b("parent", parent != NULL).b("parent_is_house", parent == house)
+            .b("via_indoors", inside != NULL)
+            .b("save_state", saveState != NULL).b("is_furniture", piece->isFurniture())
+            .b("set_ok", set).b("disowned", disowned).b("player_after", piece->isThePlayer()));
     }
 
     Building* createBuilding_hook(RootObjectFactory* self, GameData* data, Ogre::Vector3 position,
@@ -1041,8 +1115,16 @@ namespace
         Building* b = createBuilding_orig(self, data, position, town, owner, rotation, callback,
             furnitureOf, isDoorOf, saveState, isIndoorsOf, invisible, completed, isFoliage,
             floor, outsideFurniture);
-        if (b && saveState && !furnitureOf && !isDoorOf && !isIndoorsOf)
+        if (!b)
+            return b;
+        // A loaded piece of furniture comes with a save state and no
+        // isIndoorsOf: createBuilding finds its house from the saved
+        // "isInsideBuilding" itself (0x57c1e0). restoreSavedOwner skips it (no
+        // residents template); createdFurniture takes it.
+        if (saveState && !furnitureOf && !isDoorOf && !isIndoorsOf)
             restoreSavedOwner(b, saveState);
+        // furniture made after its house (reload, a preset): the house's faction
+        createdFurniture(b, furnitureOf, isIndoorsOf, saveState);
         return b;
     }
 }
@@ -1505,6 +1587,7 @@ namespace merchant
         ponlog::event(describe("add_populated", b).b("populate_ok", populated));
         if (havePreset)
             ownLayoutItems(b, "add");
+        claimFurniture(b, b->getFaction(), "add");
 
         if (!isOurs(b))
             s_ours.push_back(h);
@@ -1575,6 +1658,8 @@ namespace merchant
         }
         else
         {
+            // the player's furniture is the player's again
+            claimFurniture(b, player, "evict", true);
             // the stock in the player's own counters is the merchant's
             lektor<Building*> counters;
             b->findAllFurnitureWithFunction(counters, BF_SHOP);
@@ -1628,7 +1713,10 @@ namespace merchant
                     ponlog::event(describe("watch", b).s("after", w.why)
                         .i("ms", WATCH_MS[w.next]));
                     if (w.why == "add" && WATCH_MS[w.next] == 10000 && b->isThePlayer() == false)
+                    {
                         ownLayoutItems(b, "add_10s");
+                        claimFurniture(b, b->getFaction(), "add_10s");
+                    }
                 }
                 else
                     ponlog::event(LogLine("watch").s("after", w.why)
