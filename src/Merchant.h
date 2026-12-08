@@ -46,7 +46,8 @@ namespace merchant
         const std::string& preset);
     // the squad's own "layout interior" among presets (index), or -1
     int compatiblePreset(const std::string& squadId, const std::vector<Option>& presets);
-    // what a squad is made of: the leader (text), then one slot per random
+    // what a squad is made of: the leader (text, "" if none: then one of the
+    // members leads), then one slot per random
     // characters / "squad" / "squad2" / "animals" entry, with the template's
     // range (slots in the order createRandomSquad uses)
     struct Slot
@@ -56,8 +57,12 @@ namespace merchant
         std::string id;     // its record's string ID ("" for random characters)
         int low;
         int high;
+        bool member;        // one of the squad's own characters (not housemates)
     };
     void squadSlots(const std::string& squadId, std::string& leader, std::vector<Slot>& out);
+    // the template's "regenerates": dead members are remade later, from the
+    // template's own counts, so the sizes chosen in the picker do not last
+    bool squadRegenerates(const std::string& squadId);
 
     // preset "" keeps the furniture; counts: per slot, -1 = as the template
     // decides; faction: the chosen one, for squads without their own;

@@ -125,6 +125,8 @@ namespace
         MyGUI::ComboBox* squad;
         MyGUI::ComboBox* preset;
         MyGUI::Widget* composition;  // leader line and a slider per slot
+        MyGUI::TextBox* leaderBox;
+        std::string leader;          // "" when the squad has no leader
         MyGUI::Button* ok;
         MyGUI::Button* cancel;
         hand building;
@@ -157,6 +159,7 @@ namespace
         s_picker.factionChoice = s_picker.role = s_picker.squad = s_picker.preset = NULL;
         s_picker.showAllied = s_picker.showNeutral = s_picker.showHostile = s_picker.ok = s_picker.cancel = NULL;
         s_picker.composition = NULL;
+        s_picker.leaderBox = NULL;
         s_picker.sliders.clear();
         s_picker.counts.clear();
     }
@@ -247,6 +250,10 @@ namespace
         if (!s_picker.preset)
             return;
         std::string faction = chosenFaction();
+        // MyGUI's ComboBox::setItemNameAt clears the selection (and leaves the
+        // shown text): read it first, select it again after (the Interior box
+        // kept showing an old count, and OK found no interior chosen)
+        size_t sel = s_picker.preset->getIndexSelected();
         for (size_t i = 0; i < s_picker.presets.size() && i < s_picker.preset->getItemCount();
             ++i)
         {
@@ -257,9 +264,9 @@ namespace
             std::sprintf(n, " (%d)", merchant::combinationCount(faction, squadId, o.id));
             s_picker.preset->setItemNameAt(i, o.label + n);
         }
-        size_t sel = s_picker.preset->getIndexSelected();
-        if (sel != MyGUI::ITEM_NONE)
-            s_picker.preset->setIndexSelected(sel);  // refreshes the shown text
+        if (sel == MyGUI::ITEM_NONE || sel >= s_picker.preset->getItemCount())
+            sel = 0;  // NONE
+        s_picker.preset->setIndexSelected(sel);  // also refreshes the shown text
     }
 
     // slider position 0 = as the template decides, k = k - 1 characters
@@ -282,11 +289,47 @@ namespace
         s_picker.counts[slot]->setCaption(text);
     }
 
+    bool fontDraws(MyGUI::TextBox* box, const std::string& utf8);
+
+    const char* const REGENERATES_NOTE =
+        "This squad regenerates: the sizes set here will not be preserved.";
+
+    // A squad without a leader needs a member: some member slot set above 0,
+    // or left to a template that can make one.
+    bool someoneToMake()
+    {
+        if (!s_picker.leader.empty())
+            return true;
+        for (size_t i = 0; i < s_picker.slots.size(); ++i)
+        {
+            if (!s_picker.slots[i].member)
+                continue;
+            int n = countAt(i);
+            if (n > 0 || (n < 0 && s_picker.slots[i].high > 0))
+                return true;
+        }
+        return false;
+    }
+
+    // the leader line (squads with a leader only), and Add only while
+    // someone would be made
+    void showLeader()
+    {
+        if (s_picker.ok)
+            s_picker.ok->setEnabled(someoneToMake());
+        if (!s_picker.leaderBox)
+            return;
+        s_picker.leaderBox->setCaption(s_picker.leader);
+        if (!fontDraws(s_picker.leaderBox, s_picker.leader))
+            s_picker.leaderBox->setCaption("(name not in the font)");
+    }
+
     void onCountMoved(MyGUI::ScrollBar* sender, size_t)
     {
         for (size_t i = 0; i < s_picker.sliders.size(); ++i)
             if (s_picker.sliders[i] == sender)
                 showCount(i);
+        showLeader();
     }
 
     // the leader line and a row per slot, then the buttons; resizes the window
@@ -316,9 +359,10 @@ namespace
             s_picker.composition->setVisible(false);
             s_toDestroy.push_back(s_picker.composition);
         }
+        s_picker.leaderBox = NULL;
         s_picker.sliders.clear();
         s_picker.counts.clear();
-        std::string leader;
+        std::string& leader = s_picker.leader;
         merchant::squadSlots(squadId, leader, s_picker.slots);
 
         MyGUI::Widget* client = s_picker.window->getClientWidget();
@@ -327,7 +371,11 @@ namespace
         // 7 px above and 8 below, so shorter rows clip the text away)
         int line = std::max(row + row / 2, 41);
         int sliderH = std::min(line, 34);
-        int rows = 1 + static_cast<int>(s_picker.slots.size());
+        // no leader row for a squad without one (a member leads)
+        // and a note under the sliders for a squad that regenerates
+        bool regenerates = merchant::squadRegenerates(squadId);
+        int rows = (leader.empty() ? 0 : 1) + static_cast<int>(s_picker.slots.size())
+            + (regenerates ? 1 : 0);
         int height = rows * (line + pad / 2);
         // columns: role (labelW, as the labels above), character type, slider,
         // count; widths from the texts, the window widened to fit them (a
@@ -337,11 +385,14 @@ namespace
         int typeW = fitWidth(client, box, "(none)");
         for (size_t i = 0; i < s_picker.slots.size(); ++i)
             typeW = std::max(typeW, fitWidth(client, box, s_picker.slots[i].label));
-        int leaderW = fitWidth(client, box, leader.empty() ? "(none)" : leader);
+        int leaderW = leader.empty() ? 0 : fitWidth(client, box, leader);
         int sliderW = s_picker.baseCw / 3;
         int typeX = s_picker.fieldX;
         int need = std::max(typeX + typeW + pad + sliderW + pad + countW + pad,
             typeX + leaderW + pad);
+        if (regenerates)
+            need = std::max(need, pad + fitWidth(client, "Kenshi_TextboxStandardText",
+                REGENERATES_NOTE) + pad);
         int buttonsY = s_picker.top + height + pad;
         setClientSize(std::max(s_picker.baseCw, need), buttonsY + row + pad);
         int cw = client->getWidth();
@@ -351,12 +402,12 @@ namespace
             cw, height, MyGUI::Align::Default);
         s_picker.composition = panel;
         int y = 0;
-        label(panel, pad, y, labelW, line, "Leader");
-        MyGUI::TextBox* leaderBox = boxed(panel, typeX, y, cw - typeX - pad, line,
-            leader.empty() ? "(none)" : leader);
-        if (!fontDraws(leaderBox, leader))
-            leaderBox->setCaption("(name not in the font)");
-        y += line + pad / 2;
+        if (!leader.empty())
+        {
+            label(panel, pad, y, labelW, line, "Leader");
+            s_picker.leaderBox = boxed(panel, typeX, y, cw - typeX - pad, line, "");
+            y += line + pad / 2;
+        }
         for (size_t i = 0; i < s_picker.slots.size(); ++i)
         {
             const merchant::Slot& s = s_picker.slots[i];
@@ -386,7 +437,13 @@ namespace
             showCount(i);
             y += line + pad / 2;
         }
+        if (regenerates)
+        {
+            label(panel, pad, y, cw - 2 * pad, line, REGENERATES_NOTE);
+            y += line + pad / 2;
+        }
 
+        showLeader();
         int bw = cw / 3;
         if (s_picker.ok)
             s_picker.ok->setPosition(cw / 2 - bw - pad / 2, buttonsY);
@@ -491,7 +548,7 @@ namespace
         }
         Building* b = s_picker.building.isValid() ? s_picker.building.getBuilding() : NULL;
         bool ok = b && merchant::offerAdd(b) && s < s_picker.squads.size()
-            && p < s_picker.presets.size();
+            && p < s_picker.presets.size() && someoneToMake();
         ponlog::event(LogLine("picker_ok").b("ok", ok)
             .s("squad", s < s_picker.squads.size() ? s_picker.squads[s].id : "")
             .s("preset", p < s_picker.presets.size() ? s_picker.presets[p].id : "")

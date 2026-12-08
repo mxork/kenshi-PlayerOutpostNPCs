@@ -47,6 +47,11 @@
 #include <string>
 #include <vector>
 
+namespace merchant
+{
+    int squadDesignation(GameData* squad);  // below: the role the picker gives a squad
+}
+
 namespace
 {
     // ---- engine calls behind SEH: no C++ objects with destructors in these
@@ -96,6 +101,23 @@ namespace
         __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
 
+    bool sehIsGate(Building* b)
+    {
+        __try { return b->isGate() != NULL; }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return true; }
+    }
+
+    // finished building (no construction state: a prebuilt one)
+    bool sehComplete(Building* b)
+    {
+        __try
+        {
+            Building::ConstructionState* c = b->getBuildState();
+            return !c || c->isComplete;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
     bool sehNotify(Building* b)
     {
         __try
@@ -126,11 +148,11 @@ namespace
         __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
 
-    bool sehSetResident(Building* b, Platoon* p)
+    bool sehClearResident(Building* b)
     {
         __try
         {
-            b->setResidentSquad(p);
+            b->residentSquad.setNull();
             return true;
         }
         __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
@@ -363,90 +385,9 @@ namespace
             .i("owned", set).b("owner_valid", owner.isValid()));
     }
 
-    // every loose item near a building: where it is and why it is (not) one
-    // of the house's preset items (run 14: some stayed after evict)
-    void logNearbyItems(Building* b, const char* when)
-    {
-        lektor<RootObject*> found;
-        Sphere s = itemSphere(b);
-        Ogre::Aabb box;
-        bool haveBox = sehAabb(b, box);
-        ponlog::event(LogLine("item_sphere").s("when", when).s("building", b->getName())
-            .f("radius", s.radius).b("local", s.local).b("box", haveBox)
-            .f("box_half", haveBox ? box.mHalfSize.length() : 0.0f)
-            .f("box_offset", haveBox ? box.mCenter.distance(b->getPosition()) : 0.0f));
-        // twice the radius: what the search would miss shows up here
-        ou->getObjectsWithinSphere(found, s.centre, s.radius * 2, ITEM, 2000, NULL);
-        Ogre::Vector3 at = s.centre;
-        int logged = 0;
-        for (uint32_t i = 0; i < found.size() && logged < 60; ++i)
-        {
-            RootObject* o = found[i];
-            if (!o || o->getDataType() != ITEM)
-                continue;
-            Item* item = static_cast<Item*>(o);
-            if (item->isInInventory)
-                continue;
-            const hand& in = o->isIndoors();
-            Building* inside = in.isValid() ? in.getBuilding() : NULL;
-            ++logged;
-            ponlog::event(LogLine("loose_item").s("when", when).s("item", o->getName())
-                .f("distance", o->getPosition().distance(at))
-                .s("indoors", inside ? inside->getName() : "")
-                .b("in_house", inside == b)
-                .b("in_house_furniture", inside && inside->furnitureParentBuilding() == b)
-                .b("group", item->itemGroup != NULL)
-                .b("owner", item->properOwner.isValid()));
-        }
-    }
-
-    // the preset items owned by the house's resident squad (strict: an item
-    // the player dropped, or one with no owner, stays). Taken before the
-    // residents go, while the owner can still be compared.
-    void shopItems(Building* b, std::vector<hand>& out, int& seen, int& unowned)
-    {
-        std::vector<hand> items;
-        layoutItems(b, items, seen);
-        out.clear();
-        unowned = 0;
-        const hand& owner = Item::findProperOwner(b);
-        RootObjectBase* ownerObj = owner.isValid() ? owner.getRootObjectBase() : NULL;
-        for (size_t i = 0; i < items.size(); ++i)
-        {
-            Item* item = items[i].isValid() ? static_cast<Item*>(items[i].getRootObject()) : NULL;
-            if (!item)
-                continue;
-            RootObjectBase* by = item->properOwner.isValid()
-                ? item->properOwner.getRootObjectBase() : NULL;
-            if (ownerObj && by == ownerObj)
-                out.push_back(items[i]);
-            else
-                ++unowned;
-        }
-    }
-
-    int destroyItems(const std::vector<hand>& items)
-    {
-        int destroyed = 0;
-        for (size_t i = 0; i < items.size(); ++i)
-        {
-            RootObject* o = items[i].isValid() ? items[i].getRootObject() : NULL;
-            if (o && sehDestroy(o))
-                ++destroyed;
-        }
-        return destroyed;
-    }
-
     Platoon* residents(Building* b)
     {
         return b->residentSquad.isValid() ? b->residentSquad.getPlatoon() : NULL;
-    }
-
-    std::vector<Character*> residentCharacters(Building* b)
-    {
-        std::vector<Character*> out;
-        squads::characters(residents(b), out);
-        return out;
     }
 
     // everything about a building that this test wants to see
@@ -659,6 +600,28 @@ namespace
         __except (EXCEPTION_EXECUTE_HANDLER) { out[0] = 0; return false; }
     }
 
+    // Clears the interior's layout name. Loading an interior (0x561750, via
+    // Building::loadInteriorPhysical 0x57b3b0) calls the layout's
+    // vtable[0x58] with this name, which builds the preset's item groups,
+    // and they place its items; unloading destroys them again. With the name
+    // left after evict, the preset's items came back every time the interior
+    // loaded (user, 2026-12-07). The save keeps the name ("interior layout
+    // name"). clear() only sets the size and the terminator, without
+    // freeing, so it is safe on the game's string.
+    bool sehClearLayoutName(Building* b)
+    {
+        __try
+        {
+            if (!b->myInterior)
+                return false;
+            std::string* name = reinterpret_cast<std::string*>(
+                reinterpret_cast<char*>(b->myInterior) + 0x98);
+            name->clear();
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
     std::string layoutName(Building* b)
     {
         char buffer[256];
@@ -758,6 +721,30 @@ namespace
         low = high = v.value[0];
         if (v.value[1] > 0 && v.value[1] != 100)
             high = std::max(low, v.value[1]);
+    }
+
+    // Someone to make: a leader, or a slot that can spawn a character.
+    // createRandomSquad (0x582f80) makes the leader only when the "leader" list
+    // is not empty, then the members; without a leader, one of them leads.
+    // Templates that make nobody (ruins, loot, generators) are not offered.
+    bool spawnsSomeone(GameData* squad)
+    {
+        if (!squad)
+            return false;
+        const Ogre::vector<GameDataReference>::type* leader =
+            squad->getReferenceListIfExists("leader");
+        if (leader && !leader->empty())
+            return true;
+        std::vector<SlotRef> refs;
+        slotRefs(squad, refs);
+        for (size_t i = 0; i < refs.size(); ++i)
+        {
+            int low = 0, high = 0;
+            slotRange(squad, refs[i], low, high);
+            if (high > 0)
+                return true;
+        }
+        return false;
     }
 
     std::string dataName(const std::string& sid)
@@ -1008,13 +995,43 @@ namespace
         s_watches.push_back(w);
     }
 
+    // ---- which buildings are resident buildings: inferred from the game,
+    // nothing of ours is saved (user, 2026-12-07)
+
+    bool inPlayerTown(Building* b)
+    {
+        Faction* player = playerFaction();
+        TownBase* town = b ? b->getTown() : NULL;
+        return player && town && town->getFaction() == player;
+    }
+
+    // a building given to NPC residents: owned by an NPC faction, a house
+    // (not furniture or a door) with a residents template, in a player town
+    bool residentBuilding(Building* b)
+    {
+        return b && !b->isThePlayer() && !b->isFurnitureOrDoor() && b->residentSquadTemplate
+            && inPlayerTown(b);
+    }
+
+    // s_ours: the resident buildings seen this session, filled from the
+    // predicate (kept as a list in case it is ever saved)
     bool isOurs(Building* b)
     {
         for (size_t i = 0; i < s_ours.size(); ++i)
             if (s_ours[i].isValid() && s_ours[i].getBuilding() == b)
                 return true;
-        return false;
+        if (!residentBuilding(b))
+            return false;
+        s_ours.push_back(hand(b));
+        return true;
     }
+
+    // as objects: hand == calls the wrong virtual (REVIEW.md #5)
+    struct SameBuilding
+    {
+        Building* b;
+        bool operator()(const hand& h) const { return h.isValid() && h.getBuilding() == b; }
+    };
 }
 
 namespace
@@ -1122,7 +1139,9 @@ namespace
         // "isInsideBuilding" itself (0x57c1e0). restoreSavedOwner skips it (no
         // residents template); createdFurniture takes it.
         if (saveState && !furnitureOf && !isDoorOf && !isIndoorsOf)
+        {
             restoreSavedOwner(b, saveState);
+        }
         // furniture made after its house (reload, a preset): the house's faction
         createdFurniture(b, furnitureOf, isIndoorsOf, saveState);
         return b;
@@ -1133,20 +1152,54 @@ namespace merchant
 {
     // Game functions only: in the second run a player's house was refused
     // when the imADoor and isAnInteriorObject members were also checked.
+    // A finished house of the player's in a player town, with nobody living
+    // in it. Not walls, turrets, farms (no interior: populate would return
+    // and the building would just be lost) or gates (populate does take
+    // those). Houses bought in NPC towns are out: after a reload they keep
+    // their new owner and would not count as resident buildings (not in a
+    // player town).
     bool offerAdd(Building* b)
     {
-        return b && b->isThePlayer() && !b->isFurnitureOrDoor();
+        return b && b->isThePlayer() && !b->isFurnitureOrDoor() && inPlayerTown(b)
+            && b->myInterior && !sehIsGate(b) && sehComplete(b) && !b->residentSquadTemplate
+            && !residents(b);
+    }
+
+    // Evict waits for the factory to build everything queued: right after an
+    // add with the interior loaded, the preset's item groups wait there and
+    // are made one per frame, after an evict that could not yet see them.
+    // (The resident squad need not be loaded: evict destroys unloaded
+    // platoons, and the interior's groups are found whether loaded or not.)
+    bool factoryIdle()
+    {
+        return ou && ou->theFactory && ou->theFactory->todoList.empty();
+    }
+
+    // Whether the house's interior is loaded: BuildingInterior+0x10 is set
+    // while it is (0x561750 compares it with the load it is asked for).
+    // A visited interior is saved ("serialised interior"): its items and
+    // item groups are saved objects inside the house (testevict: 19 ITEM,
+    // 19 ITEM_PLACEMENT_GROUP) that exist only while the interior is
+    // loaded. Evicting before that left them to appear on entering (user,
+    // 2026-12-07), so Evict waits for it.
+    bool sehInteriorLoaded(Building* b)
+    {
+        __try
+        {
+            return b->myInterior && *reinterpret_cast<void* const*>(
+                reinterpret_cast<const char*>(b->myInterior) + 0x10) != NULL;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    bool evictable(Building* b)
+    {
+        return residentBuilding(b) && isOurs(b);
     }
 
     bool offerEvict(Building* b)
     {
-        if (!b || b->isThePlayer() || b->isFurnitureOrDoor())
-            return false;
-        if (isOurs(b))
-            return true;
-        // after a reload: a resident building in a town the player owns
-        TownBase* town = b->getTown();
-        return b->residentSquadTemplate && town && town->getFaction() == playerFaction();
+        return evictable(b) && factoryIdle();
     }
 
     void selected(Building* b)
@@ -1164,7 +1217,8 @@ namespace merchant
             .b("furniture", b->isFurniture()).b("door_member", b->imADoor)
             .b("interior_object_member", b->isAnInteriorObject)
             .b("template", b->residentSquadTemplate != NULL)
-            .b("offer_add", add).b("offer_evict", evict));
+            .b("offer_add", add).b("offer_evict", evict).b("evictable", evictable(b))
+            .b("factory_idle", factoryIdle()).b("interior_loaded", sehInteriorLoaded(b)));
         // the full description only for buildings the buttons are for:
         // describe() calls virtuals other kinds of building may not be ready for
         if (add || evict)
@@ -1179,7 +1233,7 @@ namespace merchant
 
     // ---- which squads are offered
     //
-    // Any squad template with a leader that a town of the faction places
+    // Any squad template that makes someone (a leader or members) that a town of the faction places
     // ("residents", "bar squads"), or whose own faction is the faction and
     // that has a building role (a designation, or a vendor list). Its role:
     // its "building designation", else Shop if it has a vendor list, else
@@ -1195,9 +1249,7 @@ namespace merchant
 
     bool eligible(GameData* d, const std::string& faction)
     {
-        const Ogre::vector<GameDataReference>::type* leader =
-            d ? d->getReferenceListIfExists("leader") : NULL;
-        if (!leader || leader->empty())
+        if (!spawnsSomeone(d))
             return false;
         if (placedBy(d->stringID, faction))
             return true;
@@ -1217,9 +1269,7 @@ namespace merchant
         for (uint32_t i = 0; i < all.size(); ++i)
         {
             GameData* d = all[i];
-            const Ogre::vector<GameDataReference>::type* leader =
-                d ? d->getReferenceListIfExists("leader") : NULL;
-            if (!leader || leader->empty())
+            if (!spawnsSomeone(d))
                 continue;
             Faction* own = ownFaction(d);
             if (own && squadDesignation(d) != BD_NONE)
@@ -1446,6 +1496,7 @@ namespace merchant
         for (size_t i = 0; i < refs.size(); ++i)
         {
             Slot s;
+            s.member = true;
             slotRange(squad, refs[i], s.low, s.high);
             char role[32];
             if (!refs[i].list)
@@ -1471,6 +1522,7 @@ namespace merchant
         for (size_t k = 0; mates && k < mates->size(); ++k)
         {
             Slot s;
+            s.member = false;
             const TripleInt& v = (*mates)[k].values;
             s.low = s.high = v.value[0];
             if (v.value[1] > 0)
@@ -1481,6 +1533,12 @@ namespace merchant
             s.label = dataName((*mates)[k].sid) + " (squads)";
             out.push_back(s);
         }
+    }
+
+    bool squadRegenerates(const std::string& squadId)
+    {
+        GameData* squad = ou ? ou->gamedata.getData(squadId, SQUAD_TEMPLATE) : NULL;
+        return bval(squad, "regenerates");
     }
 
     void presetOptions(Building* b, std::vector<Option>& out, int& chosen)
@@ -1594,52 +1652,152 @@ namespace merchant
         watch(b, "add");
     }
 
+    // ---- a preset's furniture, told from the player's own
+    //
+    // The interior's layout name stays after an evict (nothing clears it, and
+    // the save keeps it), so it does not tell whether the furniture is the
+    // preset's: a preset add, evict, NONE add, evict took the player's own
+    // furniture (REVIEW.md #3). A piece is the preset's if the preset (its
+    // INSTANCE_COLLECTION, instances relative to the building) has that type
+    // within PRESET_TOLERANCE of the piece's position in the building's frame.
+
+    const float PRESET_TOLERANCE = 1.0f;
+
+    GameData* presetData(Building* b, const std::string& name)
+    {
+        GameDataContainer* store = layoutStore();
+        if (!store || name.empty())
+            return NULL;
+        std::vector<Preset> presets;
+        listPresets(b, presets);
+        for (size_t i = 0; i < presets.size(); ++i)
+            if (presets[i].name == name)
+                return store->getData(presets[i].id);
+        return NULL;
+    }
+
+    // distance to the nearest instance of the piece's type (-1: none)
+    float presetDistance(GameData* preset, Building* b, RootObject* piece)
+    {
+        if (!preset || !piece->data)
+            return -1.0f;
+        Ogre::Vector3 local = b->getOrientation().Inverse()
+            * (piece->getPosition() - b->getPosition());
+        float nearest = -1.0f;
+        typedef std::map<std::string, GameData::ObjectInstance, std::less<std::string>,
+            Ogre::STLAllocator<std::pair<const std::string, GameData::ObjectInstance>,
+            Ogre::GeneralAllocPolicy> > Instances;
+        const Instances& all = preset->instances;
+        for (Instances::const_iterator it = all.begin(); it != all.end(); ++it)
+        {
+            if (it->second.refID != piece->data->stringID)
+                continue;
+            float d = it->second.pos.distance(local);
+            if (nearest < 0.0f || d < nearest)
+                nearest = d;
+        }
+        return nearest;
+    }
+
+    // destroys the preset's pieces (and what is in them); the rest stays
+    int clearPresetFurniture(Building* b, const std::string& layout, int& found, int& emptied,
+        int& kept)
+    {
+        found = emptied = kept = 0;
+        GameData* preset = presetData(b, layout);
+        lektor<Building*> all;
+        b->findAllFurnitureWithFunction(all, BF_ANY);
+        std::vector<hand> matched;
+        float worstMatch = 0.0f, nearestMiss = -1.0f;
+        for (uint32_t i = 0; i < all.size(); ++i)
+        {
+            if (!all[i])
+                continue;
+            ++found;
+            float d = presetDistance(preset, b, all[i]);
+            if (d >= 0.0f && d <= PRESET_TOLERANCE)
+            {
+                matched.push_back(hand(all[i]));
+                worstMatch = std::max(worstMatch, d);
+            }
+            else
+            {
+                ++kept;
+                if (d >= 0.0f && (nearestMiss < 0.0f || d < nearestMiss))
+                    nearestMiss = d;
+            }
+        }
+        int destroyed = 0;
+        for (size_t i = 0; i < matched.size(); ++i)
+        {
+            Building* f = matched[i].isValid() ? matched[i].getBuilding() : NULL;
+            Inventory* inv = f ? f->getInventory() : NULL;
+            if (inv && inv->getAllItems().size() > 0 && sehClearInventory(inv))
+                ++emptied;
+            if (f && sehDestroy(f))
+                ++destroyed;
+        }
+        // worst_match near the tolerance, or nearest_miss just above it: the
+        // tolerance (or the frame) is off
+        ponlog::event(LogLine("evict_furniture").s("building", b->getName()).s("layout", layout)
+            .b("preset_found", preset != NULL)
+            .i("preset_objects", preset ? static_cast<long>(preset->instances.size()) : 0)
+            .i("found", found).i("matched", static_cast<long>(matched.size())).i("kept", kept)
+            .f("worst_match", worstMatch).f("nearest_miss", nearestMiss));
+        return destroyed;
+    }
+
+    struct GroupCounts
+    {
+        int found, groupsDestroyed, itemsDestroyed, kept;
+    };
+    GroupCounts destroyInteriorGroups(Building* b);  // below
+
     void evict(Building* b)
     {
         ponlog::event(describe("evict_before", b));
-        // a preset's items owned by the shop squad, found while it exists
         std::string layout = layoutName(b);
-        std::vector<hand> items;
-        int itemsSeen = 0, itemsNotShops = 0;
-        if (!layout.empty())
-        {
-            logNearbyItems(b, "evict_before");
-            shopItems(b, items, itemsSeen, itemsNotShops);
-        }
-        std::vector<Character*> people = residentCharacters(b);
-        int destroyed = 0;
-        for (size_t i = 0; i < people.size(); ++i)
-            if (sehDestroy(people[i]))
-                ++destroyed;
-        // housemates: other squads with this home (any faction)
-        int matesFound = 0, matesDestroyed = 0;
+        // Every squad homed here (the resident squad and its housemates), of
+        // any faction but the player's. One with characters loses them, and
+        // the game removes the emptied squad itself (emptySquadCheck ->
+        // declareDead -> Faction::updateActivePlatoons). One without (unloaded:
+        // populate makes the squads unloaded, and they load later; or not yet
+        // made) is destroyed: before, an unloaded resident squad survived
+        // evict and would later move into the player's house (log 15:56,
+        // evicted 3.5 s after add).
+        int squadsFound = 0, destroyed = 0, platoonsDestroyed = 0, peopleFound = 0;
+        bool mainFound = false;
         {
             Platoon* main = residents(b);
+            Faction* player = playerFaction();
             std::vector<Platoon*> homed;
             const lektor<Faction*>* all =
                 ou && ou->factionMgr ? ou->factionMgr->getAllFactions() : NULL;
             for (uint32_t f = 0; all && f < all->size(); ++f)
             {
+                Faction* faction = (*all)[f];
+                if (!faction || faction == player)
+                    continue;
                 homed.clear();
-                squads::homedAt((*all)[f], b, homed);
+                squads::homedAt(faction, b, homed);
                 for (size_t i = 0; i < homed.size(); ++i)
                 {
+                    ++squadsFound;
                     if (homed[i] == main)
-                        continue;
-                    ++matesFound;
-                    std::vector<Character*> mates;
-                    squads::characters(homed[i], mates);
-                    for (size_t c = 0; c < mates.size(); ++c)
-                        if (sehDestroy(mates[c]))
+                        mainFound = true;
+                    std::vector<Character*> people;
+                    squads::characters(homed[i], people);
+                    peopleFound += static_cast<int>(people.size());
+                    for (size_t c = 0; c < people.size(); ++c)
+                        if (sehDestroy(people[c]))
                             ++destroyed;
-                    // an unloaded one has no characters: the platoon goes
-                    if (!squads::isActive(homed[i])
-                        && squads::destroyPlatoon((*all)[f], homed[i]))
-                        ++matesDestroyed;
+                    if (people.empty() && squads::destroyPlatoon(faction, homed[i]))
+                        ++platoonsDestroyed;
                 }
             }
         }
-        bool cleared = sehSetResident(b, NULL);
+        // setResidentSquad(NULL) does nothing (0x552780: if (p) {...})
+        bool cleared = sehClearResident(b);
         b->residentSquadTemplate = NULL;
 
         Faction* player = playerFaction();
@@ -1649,18 +1807,22 @@ namespace merchant
         sehDesignate(b, BD_NONE, false);
         // Only a preset's furniture is removed (with the merchant's stock): with
         // NONE the furniture is the player's.
-        int furnitureFound = 0, emptied = 0, furnitureDestroyed = 0;
-        int itemsDestroyed = 0;
+        // the preset's furniture goes (with its contents), the player's stays
+        int furnitureFound = 0, emptied = 0, furnitureDestroyed = 0, furnitureKept = 0;
+        GroupCounts groups = destroyInteriorGroups(b);
+        bool layoutCleared = false;
+        bool interiorLoaded = sehInteriorLoaded(b);
         if (!layout.empty())
         {
-            itemsDestroyed = destroyItems(items);
-            furnitureDestroyed = clearFurniture(b, furnitureFound, true, emptied);
+            furnitureDestroyed = clearPresetFurniture(b, layout, furnitureFound, emptied,
+                furnitureKept);
+            // or the next interior load makes the preset's items again
+            layoutCleared = sehClearLayoutName(b);
         }
-        else
+        // what stays is the player's again
+        claimFurniture(b, player, "evict", true);
+        // the stock in the player's own counters is the merchant's
         {
-            // the player's furniture is the player's again
-            claimFurniture(b, player, "evict", true);
-            // the stock in the player's own counters is the merchant's
             lektor<Building*> counters;
             b->findAllFurnitureWithFunction(counters, BF_SHOP);
             for (uint32_t i = 0; i < counters.size(); ++i)
@@ -1675,14 +1837,114 @@ namespace merchant
         if (!name.empty())
             sehRename(b, &name);
         sehNotify(b);
-        ponlog::event(describe("evict", b).i("residents_found", static_cast<long>(people.size()))
-            .i("destroyed", destroyed).i("housemate_squads", matesFound).i("housemate_platoons_destroyed", matesDestroyed).b("cleared", cleared).b("given", given)
+        ponlog::event(describe("evict", b).i("squads_found", squadsFound)
+            .b("resident_squad_found", mainFound).i("characters_found", peopleFound)
+            .i("destroyed", destroyed).i("platoons_destroyed", platoonsDestroyed)
+            .b("cleared", cleared).b("given", given)
             .b("owned", owned).i("furniture_found", furnitureFound)
+            .i("furniture_kept", furnitureKept).i("item_groups", groups.found)
+            .i("item_groups_destroyed", groups.groupsDestroyed)
+            .i("items_destroyed", groups.itemsDestroyed).i("items_kept", groups.kept)
+            .b("interior_loaded", interiorLoaded).b("layout_cleared", layoutCleared)
+            .s("layout_after", layoutName(b))
             .i("furniture_destroyed", furnitureDestroyed).i("containers_emptied", emptied)
-            .s("layout", layout).i("items_indoors", itemsSeen)
-            .i("items_destroyed", itemsDestroyed).i("items_not_shops", itemsNotShops));
-        s_ours.erase(std::remove(s_ours.begin(), s_ours.end(), h), s_ours.end());
+            .s("layout", layout));
+        SameBuilding same = { b };
+        s_ours.erase(std::remove_if(s_ours.begin(), s_ours.end(), same), s_ours.end());
         watch(b, "evict");
+    }
+
+    // The interior's item groups: Building::addAnInternalItem (0x54f880)
+    // stamps the group with the house's handle (0x54e9c0) and inserts the
+    // group pointer into a boost unordered_set at BuildingInterior+0x128
+    // (removeAnInternalItem erases it there). Read as the same type with a
+    // pointer element. Copied into a plain array under SEH.
+    typedef ogre_unordered_set<RootObject*>::type GroupSet;
+
+    int sehInteriorGroups(Building* b, RootObject** out, int cap, int* size)
+    {
+        *size = -1;
+        __try
+        {
+            if (!b->myInterior)
+                return 0;
+            const GroupSet* set = reinterpret_cast<const GroupSet*>(
+                reinterpret_cast<const char*>(b->myInterior) + 0x128);
+            *size = static_cast<int>(set->size());
+            int n = 0;
+            for (GroupSet::const_iterator it = set->begin(); it != set->end() && n < cap; ++it)
+                out[n++] = *it;
+            return n;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return -2; }
+    }
+
+    struct GroupInfo
+    {
+        int type;
+        bool itemValid, itemInInventory;
+    };
+
+    bool sehGroupInfo(RootObject* g, GroupInfo* info)
+    {
+        __try
+        {
+            info->type = static_cast<int>(g->getDataType());
+            const hand* item = reinterpret_cast<const hand*>(
+                reinterpret_cast<const char*>(g) + 0x140);
+            Item* it = item->isValid() ? item->getItem() : NULL;
+            info->itemValid = it != NULL;
+            info->itemInInventory = it && it->isInInventory;
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    // Evict: every item group of the house and its item, whether or not the
+    // interior is loaded. A visited interior's groups and items are saved
+    // objects that join the world only when the interior loads (the
+    // nearby-object search misses them), but the groups are in the interior's
+    // set from zone load (run 18:03, interior not loaded: 19 of 19, items
+    // valid). Item groups come only from layouts, so in a resident house they
+    // are the preset's: the player's own items have none. An item in an
+    // inventory (taken) stays, and its group with it (destroying a group may
+    // take its item).
+    GroupCounts destroyInteriorGroups(Building* b)
+    {
+        GroupCounts c = { 0, 0, 0, 0 };
+        RootObject* found[512];
+        int size = -1;
+        int n = sehInteriorGroups(b, found, 512, &size);
+        // hands first: destroying a group takes it out of the set
+        std::vector<hand> groups;
+        for (int i = 0; i < n; ++i)
+            if (found[i])
+                groups.push_back(hand(found[i]));
+        c.found = static_cast<int>(groups.size());
+        for (size_t i = 0; i < groups.size(); ++i)
+        {
+            RootObject* g = groups[i].isValid() ? groups[i].getRootObject() : NULL;
+            GroupInfo info;
+            if (!g || !sehGroupInfo(g, &info) || info.type != ITEM_PLACEMENT_GROUP)
+                continue;
+            if (info.itemInInventory)
+            {
+                ++c.kept;
+                continue;
+            }
+            if (info.itemValid)
+            {
+                const hand* itemHand = reinterpret_cast<const hand*>(
+                    reinterpret_cast<const char*>(g) + 0x140);
+                Item* item = itemHand->isValid() ? itemHand->getItem() : NULL;
+                if (item && sehDestroy(item))
+                    ++c.itemsDestroyed;
+            }
+            g = groups[i].isValid() ? groups[i].getRootObject() : NULL;
+            if (g && sehDestroy(g))
+                ++c.groupsDestroyed;
+        }
+        return c;
     }
 
     void install()
