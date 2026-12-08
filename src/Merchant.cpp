@@ -1154,14 +1154,15 @@ namespace merchant
     // when the imADoor and isAnInteriorObject members were also checked.
     // A finished house of the player's in a player town, with nobody living
     // in it. Not walls, turrets, farms (no interior: populate would return
-    // and the building would just be lost) or gates (populate does take
-    // those). Houses bought in NPC towns are out: after a reload they keep
+    // and the building would just be lost). Gates are allowed (temporary
+    // workaround, user 2026-12-08): populate takes them without an interior.
+    // Houses bought in NPC towns are out: after a reload they keep
     // their new owner and would not count as resident buildings (not in a
     // player town).
     bool offerAdd(Building* b)
     {
         return b && b->isThePlayer() && !b->isFurnitureOrDoor() && inPlayerTown(b)
-            && b->myInterior && !sehIsGate(b) && sehComplete(b) && !b->residentSquadTemplate
+            && (b->myInterior || sehIsGate(b)) && sehComplete(b) && !b->residentSquadTemplate
             && !residents(b);
     }
 
@@ -1192,9 +1193,11 @@ namespace merchant
         __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
 
+    // residentBuilding without the furniture/door test (user, 2026-12-08):
+    // anything given residents can be evicted, whatever Add accepts
     bool evictable(Building* b)
     {
-        return residentBuilding(b) && isOurs(b);
+        return b && !b->isThePlayer() && b->residentSquadTemplate && inPlayerTown(b);
     }
 
     bool offerEvict(Building* b)

@@ -15,6 +15,7 @@ __declspec(dllexport) void startPlugin()
     installUi();
     installOptionsUi();
     installTrace();
+    installWipeLog();
     merchant::install();
     ponlog::always(LogLine("loaded"));
     ponlog::flush();
