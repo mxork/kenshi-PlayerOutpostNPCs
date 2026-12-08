@@ -924,7 +924,9 @@ namespace
             return;
         lektor<GameData*> towns;
         ou->gamedata.getDataOfType(towns, TOWN);
-        const char* lists[] = { "residents", "bar squads" };
+        // "default resident" fills a town's ordinary houses (the citizens,
+        // e.g. "Swamper resident solo"); a faction record has one too
+        const char* lists[] = { "residents", "bar squads", "default resident" };
         for (uint32_t i = 0; i < towns.size(); ++i)
         {
             GameData* town = towns[i];
@@ -933,7 +935,7 @@ namespace
             if (!owner || owner->empty())
                 continue;
             const std::string& faction = (*owner)[0].sid;
-            for (int l = 0; l < 2; ++l)
+            for (int l = 0; l < 3; ++l)
             {
                 const Ogre::vector<GameDataReference>::type* list =
                     town->getReferenceListIfExists(lists[l]);
@@ -944,7 +946,21 @@ namespace
                 }
             }
         }
+        lektor<GameData*> factions;
+        ou->gamedata.getDataOfType(factions, FACTION);
+        for (uint32_t i = 0; i < factions.size(); ++i)
+        {
+            GameData* f = factions[i];
+            const Ogre::vector<GameDataReference>::type* list =
+                f ? f->getReferenceListIfExists("default resident") : NULL;
+            for (size_t j = 0; list && j < list->size(); ++j)
+            {
+                s_placed[(*list)[j].sid].insert(f->stringID);
+                ++s_placeCount[std::make_pair((*list)[j].sid, f->stringID)];
+            }
+        }
         ponlog::event(LogLine("placements").i("towns", towns.size())
+            .i("factions", factions.size())
             .i("squads", static_cast<long>(s_placed.size())));
     }
 
@@ -1237,7 +1253,8 @@ namespace merchant
     // ---- which squads are offered
     //
     // Any squad template that makes someone (a leader or members) that a town of the faction places
-    // ("residents", "bar squads"), or whose own faction is the faction and
+    // ("residents", "bar squads", "default resident"; a faction's own
+    // "default resident" too), or whose own faction is the faction and
     // that has a building role (a designation, or a vendor list). Its role:
     // its "building designation", else Shop if it has a vendor list, else
     // None. The picker lists roles, then the squads of the chosen role.
