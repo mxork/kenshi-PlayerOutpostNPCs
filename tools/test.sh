@@ -6,16 +6,20 @@
 # The trigger file is always removed afterwards, so the next normal launch is
 # not in test mode. Standing permission (user, 2026-12-09) to write these
 # into the installed mod folder.
-# Usage: tools/test.sh [cases] [--no-build]
+# Usage: tools/test.sh [cases] [--no-build] [--window]
 #   cases: comma list of case names (src/Test.cpp), default all
+#   default: the game runs inside gamescope's headless backend (no window);
+#   --window: a normal window instead (to watch; leave it alone)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CASES=all
 BUILD=1
+HEADLESS=1
 for a in "$@"; do
     case $a in
         --no-build) BUILD=0 ;;
+        --window) HEADLESS=0 ;;
         *) CASES=$a ;;
     esac
 done
@@ -43,6 +47,8 @@ running=$(ps -eo comm,args | grep -i kenshi_x64 | grep -v grep || true)
 [[ -z $running ]] || die "Kenshi is running; close it first"
 [[ -x $PROTON ]] || die "no Proton at $PROTON"
 [[ -x $ENTRY ]] || die "no Steam Linux Runtime entry point at $ENTRY"
+command -v xdotool >/dev/null || die "xdotool needed (to press Play in the launcher)"
+(( ! HEADLESS )) || command -v gamescope >/dev/null || die "gamescope needed (or --window)"
 SAVE=$(sed -n 's/^save=//p' "$REF")
 [[ -d test/save/$SAVE ]] || die "no reference save test/save/$SAVE"
 
@@ -67,27 +73,27 @@ echo "== launching Kenshi (cases: $CASES)"
 # from the game folder, as Steam does: Ogre finds Plugins_x64.cfg (and its
 # renderer) by relative path, else "No renderers available"
 PROTON_LOG_FILE=$PWD/build/test-proton.log
-(cd "$KENSHI" && STEAM_COMPAT_CLIENT_INSTALL_PATH=$STEAM STEAM_COMPAT_DATA_PATH=$PREFIX \
-    SteamAppId=233860 SteamGameId=233860 \
-    exec "$ENTRY" --verb=waitforexitandrun -- \
-    "$PROTON" waitforexitandrun "$KENSHI/kenshi_x64.exe") > "$PROTON_LOG_FILE" 2>&1 &
-pid=$!
+PRESS=$PWD/tools/press_launcher.sh
+GAME=("$ENTRY" --verb=waitforexitandrun -- "$PROTON" waitforexitandrun "$KENSHI/kenshi_x64.exe")
+export STEAM_COMPAT_CLIENT_INSTALL_PATH=$STEAM STEAM_COMPAT_DATA_PATH=$PREFIX \
+    SteamAppId=233860 SteamGameId=233860
+if (( HEADLESS )); then
+    # gamescope gives the game its own X display; the launcher press runs in
+    # there with it
+    (cd "$KENSHI" && exec gamescope --backend headless -w 1280 -h 720 -W 1280 -H 720 -- \
+        bash -c '"$0" "$1" "$2" & exec "${@:3}"' "$PRESS" "$LOG" "$start" "${GAME[@]}") \
+        > "$PROTON_LOG_FILE" 2>&1 &
+    pid=$!
+else
+    (cd "$KENSHI" && exec "${GAME[@]}") > "$PROTON_LOG_FILE" 2>&1 &
+    pid=$!
+    "$PRESS" "$LOG" "$start" &
+fi
 
 # wait for test_done (or the game ending, or the timeout)
 done_line=
 while :; do
     if [[ -f $LOG ]] && (( $(stat -c %Y "$LOG") >= start )); then
-        # the game's launcher dialog (GameLauncher, a modal shown by
-        # Renderer::setupConfig, no switch to skip it): press its default
-        # button (Play) until RE_Kenshi reports the mods loading after it
-        if ! grep -aq "Load mod hook" "$LOG" && (( $(date +%s) - ${pressed:-0} >= 5 )); then
-            win=$(xdotool search --name '^Kenshi [0-9.]+ - x64' 2>/dev/null | tail -1 || true)
-            if [[ -n $win ]]; then
-                pressed=$(date +%s)
-                echo "test: pressing Play in the launcher (window $win)"
-                xdotool windowactivate --sync "$win" key --clearmodifiers Return 2>/dev/null || true
-            fi
-        fi
         done_line=$(grep -a '"e":"test_done"' "$LOG" | tail -1 || true)
         [[ -n $done_line ]] && break
         fresh=1
