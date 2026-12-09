@@ -3,6 +3,7 @@
 #include "Merchant.h"
 #include "Log.h"
 #include "Settings.h"
+#include "Test.h"
 
 __declspec(dllexport) void startPlugin()
 {
@@ -17,6 +18,7 @@ __declspec(dllexport) void startPlugin()
     installTrace();
     installWipeLog();
     merchant::install();
+    test::install();
     ponlog::always(LogLine("loaded"));
     ponlog::flush();
 }

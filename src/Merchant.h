@@ -84,4 +84,29 @@ namespace merchant
 
     // follow-up snapshots of buildings acted on
     void frame();
+
+    // ---- for the test mode (src/Test.cpp)
+    struct Probe
+    {
+        bool valid;
+        std::string name, dataId, faction, residentsTemplate, layout;
+        std::string replacementAI, currentPackage;
+        bool playerOwned, gate, residentBuilding, inPlayerTown;
+        bool offerAdd, offerEvict, offerAiEdit;
+        bool residents, residentsActive;
+        int residentCount, furniture, shopCounters, itemGroups, designation;
+        // VC++ 2010 leaves these unset for Probe() (non-POD struct)
+        Probe() : valid(false), playerOwned(false), gate(false), residentBuilding(false),
+            inPlayerTown(false), offerAdd(false), offerEvict(false), offerAiEdit(false),
+            residents(false), residentsActive(false), residentCount(0), furniture(0),
+            shopCounters(0), itemGroups(0), designation(0) {}
+    };
+    Probe probe(Building* b);
+    // a top-level building (not furniture or a door) of this data type within
+    // radius of the point, nearest in the horizontal plane
+    Building* findBuilding(const std::string& dataId, float x, float y, float z, float radius);
+    // the role the picker would give this squad (its BuildingDesignation)
+    int designationFor(const std::string& squadId);
+    // the object factory has nothing queued
+    bool factoryIdle();
 }

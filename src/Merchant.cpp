@@ -2058,4 +2058,84 @@ namespace merchant
             ++i;
         }
     }
+
+    // ---- for the test mode
+
+    Probe probe(Building* b)
+    {
+        Probe r = Probe();
+        if (!b)
+            return r;
+        r.valid = true;
+        r.name = b->getName();
+        r.dataId = b->data ? b->data->stringID : "";
+        r.faction = factionName(b->getFaction());
+        r.residentsTemplate = b->residentSquadTemplate ? b->residentSquadTemplate->stringID : "";
+        r.layout = layoutName(b);
+        r.playerOwned = b->isThePlayer();
+        r.gate = sehIsGate(b);
+        r.residentBuilding = residentBuilding(b);
+        r.inPlayerTown = inPlayerTown(b);
+        r.offerAdd = offerAdd(b);
+        r.offerEvict = offerEvict(b);
+        r.offerAiEdit = offerAiEdit(b);
+        Platoon* p = residents(b);
+        r.residents = p != NULL;
+        if (p)
+        {
+            squads::Info info = squads::info(p);
+            r.residentsActive = info.active;
+            r.residentCount = info.active ? info.size : 0;
+            r.replacementAI = squads::replacementAI(p);
+            r.currentPackage = squads::currentPackage(p);
+        }
+        r.furniture = furnitureCount(b, BF_ANY);
+        r.shopCounters = furnitureCount(b, BF_SHOP);
+        RootObject* found[512];
+        int size = -1;
+        int n = sehInteriorGroups(b, found, 512, &size);
+        for (int i = 0; i < n; ++i)
+        {
+            GroupInfo info;
+            if (found[i] && sehGroupInfo(found[i], &info) && info.type == ITEM_PLACEMENT_GROUP)
+                ++r.itemGroups;
+        }
+        r.designation = b->getBuildingDesignation();
+        return r;
+    }
+
+    Building* findBuilding(const std::string& dataId, float x, float y, float z, float radius)
+    {
+        if (!ou)
+            return NULL;
+        lektor<RootObject*> found;
+        Ogre::Vector3 at(x, y, z);
+        ou->getObjectsWithinSphere(found, at, radius, BUILDING, 2000, NULL);
+        Building* best = NULL;
+        float bestDistance = 0.0f;
+        for (uint32_t i = 0; i < found.size(); ++i)
+        {
+            if (!found[i])
+                continue;
+            hand h(found[i]);
+            Building* b = h.isValid() ? h.getBuilding() : NULL;
+            if (!b || b->isFurnitureOrDoor() || !b->data || b->data->stringID != dataId)
+                continue;
+            Ogre::Vector3 p = b->getPosition();
+            float dx = p.x - x, dz = p.z - z;
+            float d = dx * dx + dz * dz;
+            if (!best || d < bestDistance)
+            {
+                best = b;
+                bestDistance = d;
+            }
+        }
+        return best;
+    }
+
+    int designationFor(const std::string& squadId)
+    {
+        GameData* d = ou ? ou->gamedata.getData(squadId, SQUAD_TEMPLATE) : NULL;
+        return d ? squadDesignation(d) : BD_NONE;
+    }
 }

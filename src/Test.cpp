@@ -1,0 +1,619 @@
+// Test mode (see Test.h). The cases run one at a time from the main loop, each
+// a small state machine: act, wait for a condition or a time, check, log.
+// Fixtures (the reference save's buildings) come from pon_test.ini as
+// "fixture.A=<building data ID>,x,y,z" and are found by type and position.
+#include "Test.h"
+
+#include "Ai.h"
+#include "Hook.h"
+#include "Log.h"
+#include "Merchant.h"
+#include "Settings.h"
+#include "Squads.h"
+
+#include <kenshi/Building/Building.h>
+#include <kenshi/GameWorld.h>
+#include <kenshi/Globals.h>
+#include <kenshi/SaveManager.h>
+#include <kenshi/gui/TitleScreen.h>
+#include <kenshi/util/hand.h>
+
+#include <windows.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace
+{
+    const char* const HOLY_NATION = "1083-gamedata.base";
+    const char* const SHOP_CLOTHES_HOLY = "43400-Dialogue.mod";
+    const char* const HOLY_GATE_GUARDS_SMALL = "97858-rebirth.mod";
+    const char* const SHOP_24HR = "3108-gamedata.base";
+
+    const DWORD MENU_WAIT_MS = 5000;     // title screen up this long before loading
+    const DWORD LOAD_TIMEOUT_MS = 300000;
+    const DWORD SETTLE_MS = 5000;        // after the world is in, before the cases
+    const DWORD RUN_TIMEOUT_MS = 900000; // the whole run
+    const DWORD RESIDENTS_TIMEOUT_MS = 90000;
+
+    bool s_on = false;
+    std::map<std::string, std::string> s_ini;
+    std::string s_modDir;  // ends with a backslash
+
+    enum Phase { MENU, LOADING, SETTLE, CASES, DONE };
+    Phase s_phase = MENU;
+    DWORD s_phaseStart = 0;
+    DWORD s_runStart = 0;
+    DWORD s_titleFirst = 0;
+    int s_passed = 0, s_failed = 0;
+
+    std::string modDir()
+    {
+        HMODULE module = NULL;
+        char path[MAX_PATH] = { 0 };
+        if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                    | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCSTR>(&s_on), &module)
+            || !GetModuleFileNameA(module, path, MAX_PATH))
+            return "";
+        std::string result(path);
+        size_t slash = result.find_last_of("\\/");
+        return slash == std::string::npos ? "" : result.substr(0, slash + 1);
+    }
+
+    std::string trim(const std::string& s)
+    {
+        size_t a = s.find_first_not_of(" \t\r\n");
+        size_t b = s.find_last_not_of(" \t\r\n");
+        return a == std::string::npos ? "" : s.substr(a, b - a + 1);
+    }
+
+    std::string ini(const std::string& key, const std::string& fallback = "")
+    {
+        std::map<std::string, std::string>::const_iterator it = s_ini.find(key);
+        return it == s_ini.end() ? fallback : it->second;
+    }
+
+    void enter(Phase p)
+    {
+        s_phase = p;
+        s_phaseStart = GetTickCount();
+    }
+
+    DWORD inPhase()
+    {
+        return GetTickCount() - s_phaseStart;
+    }
+
+    void finish(const char* why)
+    {
+        if (s_phase == DONE)
+            return;
+        enter(DONE);
+        ponlog::always(LogLine("test_done").s("why", why).i("passed", s_passed)
+            .i("failed", s_failed).i("ms", static_cast<long>(GetTickCount() - s_runStart)));
+        ponlog::flush();
+        if (ini("quit", "1") == "1")
+            TerminateProcess(GetCurrentProcess(), s_failed == 0 ? 0 : 1);
+    }
+
+    // ---- fixtures
+
+    struct Fixture
+    {
+        std::string dataId;
+        float x, y, z;
+    };
+    std::map<std::string, Fixture> s_fixtures;
+
+    void readFixtures()
+    {
+        for (std::map<std::string, std::string>::const_iterator it = s_ini.begin();
+             it != s_ini.end(); ++it)
+        {
+            if (it->first.compare(0, 8, "fixture.") != 0)
+                continue;
+            Fixture f;
+            char id[128] = { 0 };
+            if (std::sscanf(it->second.c_str(), "%127[^,],%f,%f,%f", id, &f.x, &f.y, &f.z) != 4)
+            {
+                ponlog::always(LogLine("test_bad_fixture").s("line", it->second));
+                continue;
+            }
+            f.dataId = id;
+            s_fixtures[it->first.substr(8)] = f;
+        }
+    }
+
+    Building* fixture(const std::string& name)
+    {
+        std::map<std::string, Fixture>::iterator it = s_fixtures.find(name);
+        if (it == s_fixtures.end())
+            return NULL;
+        // looked up each time: no pointers or hands kept across frames
+        Fixture& f = it->second;
+        return merchant::findBuilding(f.dataId, f.x, f.y, f.z, 60.0f);
+    }
+
+    LogLine describe(const char* event, const std::string& name, Building* b)
+    {
+        merchant::Probe p = merchant::probe(b);
+        LogLine line(event);
+        line.s("fixture", name).b("found", p.valid);
+        if (!p.valid)
+            return line;
+        line.s("name", p.name).s("data", p.dataId).s("faction", p.faction)
+            .b("player", p.playerOwned).b("gate", p.gate)
+            .b("resident_building", p.residentBuilding).b("player_town", p.inPlayerTown)
+            .b("offer_add", p.offerAdd).b("offer_evict", p.offerEvict)
+            .b("offer_ai", p.offerAiEdit).s("template", p.residentsTemplate)
+            .b("residents", p.residents).b("residents_active", p.residentsActive)
+            .i("resident_count", p.residentCount).s("layout", p.layout)
+            .i("furniture", p.furniture).i("shop_counters", p.shopCounters)
+            .i("item_groups", p.itemGroups).i("designation", p.designation)
+            .s("replacement_ai", p.replacementAI).s("current_ai", p.currentPackage);
+        return line;
+    }
+
+    // ---- cases
+
+    struct Case;
+    typedef bool (*Step)(Case&);  // true when the case is over
+
+    struct Case
+    {
+        const char* name;
+        Step run;
+        int step;
+        DWORD stepStart;
+        int failures;
+    };
+
+    Case* s_current = NULL;
+
+    void check(Case& c, const char* what, bool ok, const LogLine& detail)
+    {
+        LogLine line("test_check");
+        line.s("case", c.name).s("check", what).b("ok", ok);
+        ponlog::always(line);
+        if (!ok)
+        {
+            ++c.failures;
+            ponlog::always(detail);
+        }
+    }
+
+    void check(Case& c, const char* what, bool ok)
+    {
+        check(c, what, ok, LogLine("test_detail").s("case", c.name).s("check", what));
+    }
+
+    void next(Case& c)
+    {
+        ++c.step;
+        c.stepStart = GetTickCount();
+    }
+
+    DWORD inStep(const Case& c)
+    {
+        return GetTickCount() - c.stepStart;
+    }
+
+    bool residentsUp(Building* b)
+    {
+        merchant::Probe p = merchant::probe(b);
+        return p.residentsActive && merchant::factoryIdle();
+    }
+
+    // wait until b's residents are loaded; false (and a failed check) on timeout
+    enum Wait { WAITING, READY, TIMED_OUT };
+    Wait waitResidents(Case& c, const char* fixtureName)
+    {
+        Building* b = fixture(fixtureName);
+        if (b && residentsUp(b))
+            return READY;
+        if (inStep(c) < RESIDENTS_TIMEOUT_MS)
+            return WAITING;
+        check(c, "residents_loaded", false, describe("test_detail", fixtureName, b));
+        return TIMED_OUT;
+    }
+
+    bool add(const char* fixtureName, const char* squad, const char* preset,
+        const char* aiPackage)
+    {
+        Building* b = fixture(fixtureName);
+        if (!b)
+            return false;
+        std::vector<int> counts;
+        merchant::add(b, squad, preset, counts, HOLY_NATION, merchant::designationFor(squad),
+            aiPackage);
+        return true;
+    }
+
+    // after an evict: the player's again, nobody homed, no preset left
+    void checkEvicted(Case& c, const char* fixtureName, int furnitureLeft)
+    {
+        Building* b = fixture(fixtureName);
+        merchant::Probe p = merchant::probe(b);
+        LogLine d = describe("test_detail", fixtureName, b);
+        check(c, "player_owned", p.valid && p.playerOwned, d);
+        check(c, "no_template", p.valid && p.residentsTemplate.empty(), d);
+        check(c, "no_residents", p.valid && !p.residents, d);
+        check(c, "no_item_groups", p.valid && p.itemGroups == 0, d);
+        check(c, "no_layout", p.valid && p.layout.empty(), d);
+        check(c, "furniture_left", p.valid && p.furniture == furnitureLeft, d);
+    }
+
+    // 1. the reference save is what the cases expect
+    bool caseFixtures(Case& c)
+    {
+        const char* names[] = { "A", "B", "C", "D", "E" };
+        for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i)
+        {
+            Building* b = fixture(names[i]);
+            ponlog::always(describe("test_fixture", names[i], b));
+            std::map<std::string, Fixture>::iterator it = s_fixtures.find(names[i]);
+            if (!b && it != s_fixtures.end())
+            {
+                // where the nearest building of that type is instead
+                Fixture& f = it->second;
+                Building* nearest = merchant::findBuilding(f.dataId, f.x, f.y, f.z, 2000.0f);
+                LogLine l("test_fixture_nearest");
+                l.s("fixture", names[i]).s("data", f.dataId).b("found", nearest != NULL);
+                if (nearest)
+                {
+                    Ogre::Vector3 p = nearest->getPosition();
+                    l.f("x", p.x).f("y", p.y).f("z", p.z).s("name", nearest->getName());
+                }
+                ponlog::always(l);
+            }
+        }
+        merchant::Probe a = merchant::probe(fixture("A"));
+        merchant::Probe b = merchant::probe(fixture("B"));
+        merchant::Probe cc = merchant::probe(fixture("C"));
+        merchant::Probe d = merchant::probe(fixture("D"));
+        merchant::Probe e = merchant::probe(fixture("E"));
+        check(c, "A_found_player_empty", a.valid && a.playerOwned && a.furniture == 0);
+        check(c, "A_offer_add", a.offerAdd);
+        check(c, "B_found_player_3_pieces", b.valid && b.playerOwned && b.furniture == 3);
+        check(c, "B_offer_add", b.offerAdd);
+        check(c, "C_resident_clothes_mechanical",
+            cc.residentBuilding && cc.residentsTemplate == SHOP_CLOTHES_HOLY
+                && cc.layout == "Mechanical Shop");
+        check(c, "C_19_item_groups", cc.itemGroups == 19);
+        check(c, "D_resident_shop24", d.residentBuilding && d.replacementAI == SHOP_24HR);
+        check(c, "E_gate_player", e.valid && e.gate && e.playerOwned);
+        check(c, "E_offer_add", e.offerAdd);
+        return true;
+    }
+
+    // 2. the resident squads of C and D load; Evict and Resident AI offered
+    bool caseResidentsLoad(Case& c)
+    {
+        Wait w = waitResidents(c, "C");
+        if (w == WAITING)
+            return false;
+        if (w == READY)
+        {
+            Wait wd = waitResidents(c, "D");
+            if (wd == WAITING)
+                return false;
+        }
+        merchant::Probe cc = merchant::probe(fixture("C"));
+        merchant::Probe d = merchant::probe(fixture("D"));
+        check(c, "C_offer_evict", cc.offerEvict, describe("test_detail", "C", fixture("C")));
+        check(c, "D_offer_evict", d.offerEvict, describe("test_detail", "D", fixture("D")));
+        check(c, "D_offer_ai", d.offerAiEdit, describe("test_detail", "D", fixture("D")));
+        check(c, "D_running_shop24", d.currentPackage == SHOP_24HR,
+            describe("test_detail", "D", fixture("D")));
+        return true;
+    }
+
+    // 3. D: back to the squad default, then Shop-24hr again
+    bool caseAiD(Case& c)
+    {
+        Building* b = fixture("D");
+        Platoon* p = b ? ai::residentSquad(b) : NULL;
+        switch (c.step)
+        {
+        case 0:
+            check(c, "D_squad", p != NULL);
+            if (!p)
+                return true;
+            check(c, "apply_default", ai::apply(p, ""));
+            next(c);
+            return false;
+        case 1:
+            if (inStep(c) < 2000)
+                return false;
+            check(c, "default_no_replacement", p && squads::replacementAI(p).empty(),
+                describe("test_detail", "D", b));
+            check(c, "apply_shop24", p && ai::apply(p, SHOP_24HR));
+            next(c);
+            return false;
+        default:
+            if (inStep(c) < 2000)
+                return false;
+            check(c, "shop24_replacement", p && squads::replacementAI(p) == SHOP_24HR,
+                describe("test_detail", "D", b));
+            check(c, "shop24_running", p && squads::currentPackage(p) == SHOP_24HR,
+                describe("test_detail", "D", b));
+            return true;
+        }
+    }
+
+    // 4. evict C from a distance: its visited interior's saved items go too
+    bool caseEvictC(Case& c)
+    {
+        switch (c.step)
+        {
+        case 0:
+        {
+            Building* b = fixture("C");
+            check(c, "C_found", b != NULL);
+            if (!b)
+                return true;
+            merchant::evict(b);
+            next(c);
+            return false;
+        }
+        default:
+            if (inStep(c) < 3000)
+                return false;
+            checkEvicted(c, "C", 0);
+            return true;
+        }
+    }
+
+    // add with a preset, wait for the residents, check, evict, check
+    bool addEvictCase(Case& c, const char* fixtureName, const char* squad, const char* preset,
+        const char* aiPackage, int furnitureAfterEvict)
+    {
+        switch (c.step)
+        {
+        case 0:
+            check(c, "found", add(fixtureName, squad, preset, aiPackage));
+            next(c);
+            return c.failures > 0;
+        case 1:
+        {
+            Wait w = waitResidents(c, fixtureName);
+            if (w == WAITING)
+                return false;
+            if (w == TIMED_OUT)
+                return true;
+            Building* b = fixture(fixtureName);
+            merchant::Probe p = merchant::probe(b);
+            LogLine d = describe("test_detail", fixtureName, b);
+            ponlog::always(describe("test_added", fixtureName, b));
+            check(c, "holy_nation", p.faction == "The Holy Nation", d);
+            check(c, "resident_building", p.residentBuilding, d);
+            check(c, "template", p.residentsTemplate == squad, d);
+            check(c, "layout", p.layout == preset, d);
+            check(c, "offer_evict", p.offerEvict, d);
+            if (*aiPackage)
+                check(c, "ai_package", p.replacementAI == aiPackage, d);
+            if (*preset)
+                check(c, "preset_furniture", p.furniture > 0, d);
+            else
+                check(c, "furniture_kept", p.furniture == furnitureAfterEvict, d);
+            merchant::evict(b);
+            next(c);
+            return false;
+        }
+        default:
+            if (inStep(c) < 3000)
+                return false;
+            checkEvicted(c, fixtureName, furnitureAfterEvict);
+            return true;
+        }
+    }
+
+    bool caseAddA(Case& c)
+    {
+        return addEvictCase(c, "A", SHOP_CLOTHES_HOLY, "Residential Small", "", 0);
+    }
+
+    bool caseAddBNone(Case& c)
+    {
+        return addEvictCase(c, "B", SHOP_CLOTHES_HOLY, "", "", 3);
+    }
+
+    bool caseGateE(Case& c)
+    {
+        return addEvictCase(c, "E", HOLY_GATE_GUARDS_SMALL, "", "", 0);
+    }
+
+    bool caseAddAWithAi(Case& c)
+    {
+        return addEvictCase(c, "A", SHOP_CLOTHES_HOLY, "Residential Small", SHOP_24HR, 0);
+    }
+
+    Case s_cases[] = {
+        { "fixtures", caseFixtures, 0, 0, 0 },
+        { "residents_load", caseResidentsLoad, 0, 0, 0 },
+        { "ai_D", caseAiD, 0, 0, 0 },
+        { "evict_C_far", caseEvictC, 0, 0, 0 },
+        { "add_A_preset", caseAddA, 0, 0, 0 },
+        { "add_B_none", caseAddBNone, 0, 0, 0 },
+        { "gate_E", caseGateE, 0, 0, 0 },
+        { "add_A_ai", caseAddAWithAi, 0, 0, 0 },
+    };
+    const size_t CASE_COUNT = sizeof(s_cases) / sizeof(s_cases[0]);
+    size_t s_caseIndex = 0;
+
+    bool wanted(const char* name)
+    {
+        std::string list = "," + ini("cases", "all") + ",";
+        return list == ",all," || list.find(std::string(",") + name + ",") != std::string::npos;
+    }
+
+    void runCases()
+    {
+        while (s_caseIndex < CASE_COUNT && !wanted(s_cases[s_caseIndex].name))
+            ++s_caseIndex;
+        if (s_caseIndex >= CASE_COUNT)
+        {
+            finish("all_cases");
+            return;
+        }
+        Case& c = s_cases[s_caseIndex];
+        if (s_current != &c)
+        {
+            s_current = &c;
+            c.stepStart = GetTickCount();
+            ponlog::always(LogLine("test_case_start").s("case", c.name));
+        }
+        bool over = c.run(c);
+        if (!over)
+            return;
+        if (c.failures == 0)
+            ++s_passed;
+        else
+            ++s_failed;
+        ponlog::always(LogLine("test_case").s("case", c.name).b("ok", c.failures == 0)
+            .i("failures", c.failures).i("ms", static_cast<long>(GetTickCount() - c.stepStart)));
+        ++s_caseIndex;
+    }
+
+    // ---- loading the reference save from the mod folder
+
+    std::string slashLike(const std::string& path, const std::string& like)
+    {
+        std::string out = path;
+        bool trailing = !like.empty() && (like[like.size() - 1] == '\\'
+            || like[like.size() - 1] == '/');
+        if (!trailing && !out.empty() && out[out.size() - 1] == '\\')
+            out.erase(out.size() - 1);
+        return out;
+    }
+
+    void startLoad()
+    {
+        SaveManager* sm = SaveManager::getSingleton();
+        if (!sm)
+        {
+            finish("no_save_manager");
+            return;
+        }
+        std::string name = ini("save");
+        std::string location = s_modDir + ini("location", "test") + "\\";
+        ponlog::always(LogLine("test_load").s("save", name).s("location", location)
+            .s("user_save_path", sm->userSavePath).s("local_save_path", sm->localSavePath)
+            .b("exists", sm->saveExists(location, name))
+            .b("exists_no_slash", sm->saveExists(slashLike(location, ""), name)));
+        sm->load(name);
+        std::string theirs = sm->location;
+        sm->location = slashLike(location, theirs);
+        ponlog::always(LogLine("test_load_set").s("their_location", theirs)
+            .s("location", sm->location).s("name", sm->name).i("signal", sm->signal));
+        ponlog::flush();
+        enter(LOADING);
+    }
+
+    void (*titleUpdate_orig)(TitleScreen*);
+    void titleUpdate_hook(TitleScreen* self)
+    {
+        titleUpdate_orig(self);
+        if (!s_on || s_phase != MENU)
+            return;
+        if (!s_titleFirst)
+        {
+            s_titleFirst = GetTickCount();
+            ponlog::always(LogLine("test_title"));
+        }
+        if (GetTickCount() - s_titleFirst >= MENU_WAIT_MS)
+            startLoad();
+    }
+
+    // never let test mode write a save of its own
+    void holdAutosave()
+    {
+        SaveManager* sm = SaveManager::getSingleton();
+        if (sm)
+        {
+            sm->pauseAutoSaveTimer = true;
+            sm->autoSaveTimer = 0.0f;
+        }
+    }
+}
+
+namespace test
+{
+    bool active()
+    {
+        return s_on;
+    }
+
+    void install()
+    {
+        s_modDir = modDir();
+        std::ifstream file((s_modDir + "pon_test.ini").c_str());
+        // always logged: where the trigger file was looked for
+        ponlog::always(LogLine("test_probe").s("dir", s_modDir).b("trigger", !!file));
+        if (!file)
+            return;
+        std::string line;
+        while (std::getline(file, line))
+        {
+            line = trim(line);
+            if (line.empty() || line[0] == '#')
+                continue;
+            size_t eq = line.find('=');
+            if (eq != std::string::npos)
+                s_ini[trim(line.substr(0, eq))] = trim(line.substr(eq + 1));
+        }
+        s_on = true;
+        s_runStart = GetTickCount();
+        g_settings.debugLog = true;  // this run only: not saved
+        readFixtures();
+        ponlog::always(LogLine("test_mode").s("save", ini("save"))
+            .s("location", ini("location", "test")).s("cases", ini("cases", "all"))
+            .i("fixtures", static_cast<long>(s_fixtures.size())));
+        installHook("TitleScreen::update", &TitleScreen::_NV_update, titleUpdate_hook,
+            &titleUpdate_orig);
+    }
+
+    void frame()
+    {
+        if (!s_on || s_phase == DONE)
+            return;
+        holdAutosave();
+        if (GetTickCount() - s_runStart > RUN_TIMEOUT_MS)
+        {
+            finish("run_timeout");
+            return;
+        }
+        switch (s_phase)
+        {
+        case MENU:
+            return;  // the title screen hook starts the load
+        case LOADING:
+        {
+            SaveManager* sm = SaveManager::getSingleton();
+            bool loaded = ou && ou->player && merchant::factoryIdle() && sm && sm->signal == 0;
+            if (loaded)
+            {
+                ponlog::always(LogLine("test_loaded").i("ms", static_cast<long>(inPhase())));
+                enter(SETTLE);
+            }
+            else if (inPhase() > LOAD_TIMEOUT_MS)
+                finish("load_timeout");
+            return;
+        }
+        case SETTLE:
+            if (inPhase() >= SETTLE_MS)
+                enter(CASES);
+            return;
+        case CASES:
+            runCases();
+            return;
+        default:
+            return;
+        }
+    }
+}

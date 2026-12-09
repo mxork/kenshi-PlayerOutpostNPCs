@@ -6,6 +6,7 @@
 #include "Merchant.h"
 #include "Settings.h"
 #include "Squads.h"
+#include "Test.h"
 #include "Trace.h"
 
 #include <kenshi/Building/Building.h>
@@ -1035,6 +1036,7 @@ namespace
         destroyClosed();
         updateButtons();
         merchant::frame();
+        test::frame();
     }
 }
 
