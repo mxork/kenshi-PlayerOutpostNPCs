@@ -43,6 +43,10 @@ in the lower left of the screen. It opens a picker:
   use that squad with that interior, so you can pick an appropriate one. Choose
   **NONE** to keep the furniture that's already built, but make sure the
   building has what the squad needs (like, a shopcounter for a merchant).
+- **AI package.** What the squad does. **Squad default** keeps the squad's
+  own packages; anything else replaces them with that one package. The list
+  leaves out placeholder names, packages meant only to be inherited, and
+  packages no squad uses; tick **SHOW ALL AI PACKAGES** to see every one.
 - **Squad composition.** Control how many NPCs are created as part of the
   squad. Do you want shopkeepers in your town to have their own guards? Maybe,
   maybe not. Your call.
@@ -55,18 +59,33 @@ To undo it, select the building and press **Evict**. The residents and their
 housemates leave, the building is yours again, and a preset's furniture and
 the shop's own stock and items go with them. Your own furniture stays.
 
+### Changing a resident's AI
+
+Turn on **Show resident AI button** in the settings. A **Resident AI** button
+then appears under Evict. It opens a window with the same AI package list,
+showing what the chosen package does: its goals for the squad leader, the
+squad, the second squad and slaves, with the hours they run and their
+priority, including goals inherited from other packages. Press **Apply** to
+give the squad that package, or choose **Squad default** to go back to its
+own. The choice is kept in your save.
+
 ## Limitations
 
-The number one limitation is the NPC squads use their default AI packages.
-These *mostly* work fine, but I make no guarantees that spawned squads
-won't stand aimlessly or act bizarrely because their AI is confused by their
-new home. Evict them and try a different squad type. Or mod in a new squad
-type with compatible AI packages.
+The number one limitation is AI. Squads use their default AI packages unless
+you choose another. These *mostly* work fine, but I make no guarantees that
+spawned squads won't stand aimlessly or act bizarrely because their AI is
+confused by their new home. Evict them and try a different squad type or AI
+package. Or mod in a new squad type with compatible AI packages.
+
+A chosen AI package is the squad's only one (that is all the save keeps).
+Most town residents have just one anyway, but a squad with several (a raid
+squad that patrols, attacks and retreats) loses the others.
 
 Some other details:
 
 - **Opening hours.** Residents behave as they do in their own towns.
-  Shopkeepers lock up at night, and guards will tell you to leave.
+  Shopkeepers lock up at night, and guards will tell you to leave. For a shop
+  that stays open, choose the **Shop-24hr** AI package.
 - **Presets replace your furniture.** Choosing a preset clears the building's
   furniture first; what was in it falls on the floor. Choose NONE to keep it.
 - **Bar patrons.** The town does not send regulars to a bar you add: those
@@ -83,6 +102,7 @@ Options, MODS tab, **Outpost NPCs settings**:
 | setting | default |
 | --- | --- |
 | Show add resident/evict buttons | on |
+| Show resident AI button | off |
 | Debug logging (to `RE_Kenshi_log.txt`) | off |
 
 They are saved to `settings.ini` in the mod's folder.

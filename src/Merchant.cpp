@@ -12,6 +12,8 @@
 // name to setupLevelData); whether it works on a player's house is tested.
 #include "Merchant.h"
 
+#include "Ai.h"
+
 #include "Hook.h"
 #include "Log.h"
 #include "Settings.h"
@@ -864,6 +866,26 @@ namespace
         else squad->bdata.erase(kdm);
     }
 
+    bool residentBuildingFwd(Building* b);
+
+    // createRandomSquad (the squad's characters made when it first loads)
+    // calls Blackboard::addPackages(template), which adds the template's
+    // packages to a package chosen earlier (add, or the Resident AI window
+    // while the squad was unloaded); the save would restore the choice only
+    // at the next load. So a resident squad with a chosen package gets it
+    // again, alone.
+    void reapplyAI(Building* home, Platoon* p)
+    {
+        if (!home || !p || !residentBuildingFwd(home))
+            return;
+        std::string chosen = squads::replacementAI(p);
+        if (chosen.empty())
+            return;
+        ponlog::event(LogLine("ai_reapply").s("building", home->getName()).s("package", chosen)
+            .s("current_before", squads::currentPackage(p)));
+        ai::apply(p, chosen);
+    }
+
     typedef Platoon* (*CreateRandomSquad)(RootObjectFactory*, Faction*, Ogre::Vector3, TownBase*,
         int, Building*, GameData*, RootObjectContainer*, AreaBiomeGroup*, Platoon*, bool,
         const hand&, TownBase*, float, SquadType, bool);
@@ -877,8 +899,13 @@ namespace
     {
         const Forced* forced = forcedFor(home, squad);
         if (!forced)
-            return createRandomSquad_orig(self, faction, position, homeTown, maxnum, home, squad,
-                owner, area, active, permanent, target, targetTown, sizeMultiplier, type, refresh);
+        {
+            Platoon* made = createRandomSquad_orig(self, faction, position, homeTown, maxnum,
+                home, squad, owner, area, active, permanent, target, targetTown, sizeMultiplier,
+                type, refresh);
+            reapplyAI(home, made);
+            return made;
+        }
         SavedTemplate saved;
         applyCounts(squad, forced->counts, saved);
         Platoon* p = createRandomSquad_orig(self, faction, position, homeTown, maxnum, home, squad,
@@ -887,6 +914,7 @@ namespace
         // the package swap stays, in case the AI reads its packages again
         // later (run 13: trespassing with the swap undone after the call).
         restoreCounts(squad, saved);
+        reapplyAI(home, p);
         std::vector<Character*> people;
         squads::characters(p, people);
         std::string counts;
@@ -1031,6 +1059,11 @@ namespace
 
     // s_ours: the resident buildings seen this session, filled from the
     // predicate (kept as a list in case it is ever saved)
+    bool residentBuildingFwd(Building* b)
+    {
+        return residentBuilding(b);
+    }
+
     bool isOurs(Building* b)
     {
         for (size_t i = 0; i < s_ours.size(); ++i)
@@ -1219,6 +1252,11 @@ namespace merchant
     bool offerEvict(Building* b)
     {
         return evictable(b) && factoryIdle();
+    }
+
+    bool offerAiEdit(Building* b)
+    {
+        return evictable(b) && residents(b) != NULL;
     }
 
     void selected(Building* b)
@@ -1582,7 +1620,8 @@ namespace merchant
     }
 
     void add(Building* b, const std::string& squadId, const std::string& preset,
-        const std::vector<int>& counts, const std::string& chosenFaction, int designation)
+        const std::vector<int>& counts, const std::string& chosenFaction, int designation,
+        const std::string& aiPackage)
     {
         ponlog::event(describe("add_before", b));
         GameData* squad = ou->gamedata.getData(squadId, SQUAD_TEMPLATE);
@@ -1663,6 +1702,17 @@ namespace merchant
         sehDesignate(b, role, isPublic);
         sehNotify(b);
         ponlog::event(describe("add_populated", b).b("populate_ok", populated));
+        // the chosen AI package, on the (unloaded) resident squad; kept by
+        // the save, and given again when its characters are made (reapplyAI)
+        if (!aiPackage.empty())
+        {
+            Platoon* rp = residents(b);
+            if (rp)
+                ai::apply(rp, aiPackage);
+            else
+                ponlog::always(LogLine("add_ai_failed").s("why", "no resident squad")
+                    .s("package", aiPackage));
+        }
         if (havePreset)
             ownLayoutItems(b, "add");
         claimFurniture(b, b->getFaction(), "add");

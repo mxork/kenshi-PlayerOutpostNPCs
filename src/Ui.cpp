@@ -1,14 +1,17 @@
 #include <windows.h>
 // "Add resident" and "Evict", a column of buttons at the lower left while a
 // building is selected (placed like Rename Buildings' button), and the main loop.
+#include "Ai.h"
 #include "Hook.h"
 #include "Merchant.h"
 #include "Settings.h"
+#include "Squads.h"
 #include "Trace.h"
 
 #include <kenshi/Building/Building.h>
 #include <kenshi/gui/DatapanelGUI.h>
 #include <kenshi/gui/DataPanelLine.h>
+#include <kenshi/GameData.h>
 #include <kenshi/GameWorld.h>
 #include <kenshi/Globals.h>
 #include <kenshi/PlayerInterface.h>
@@ -19,6 +22,7 @@
 #include <mygui/MyGUI_FontManager.h>
 #include <mygui/MyGUI_IFont.h>
 #include <mygui/MyGUI_ComboBox.h>
+#include <mygui/MyGUI_ListBox.h>
 #include <mygui/MyGUI_ScrollBar.h>
 #include <mygui/MyGUI_TextBox.h>
 #include <mygui/MyGUI_Window.h>
@@ -28,6 +32,7 @@
 #include <mygui/MyGUI_RenderManager.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -124,6 +129,8 @@ namespace
         MyGUI::ComboBox* role;
         MyGUI::ComboBox* squad;
         MyGUI::ComboBox* preset;
+        MyGUI::ComboBox* aiChoice;   // the resident squad's AI package
+        MyGUI::Button* showAllAi;    // SHOW ALL AI PACKAGES: no filter
         MyGUI::Widget* composition;  // leader line and a slider per slot
         MyGUI::TextBox* leaderBox;
         std::string leader;          // "" when the squad has no leader
@@ -134,6 +141,7 @@ namespace
         std::vector<merchant::Option> roles;
         std::vector<merchant::Option> squads;
         std::vector<merchant::Option> presets;
+        std::vector<merchant::Option> aiPackages;
         std::vector<merchant::Slot> slots;
         std::vector<MyGUI::ScrollBar*> sliders;
         std::vector<MyGUI::TextBox*> counts;
@@ -157,6 +165,8 @@ namespace
         }
         s_picker.window = NULL;
         s_picker.factionChoice = s_picker.role = s_picker.squad = s_picker.preset = NULL;
+        s_picker.aiChoice = NULL;
+        s_picker.showAllAi = NULL;
         s_picker.showAllied = s_picker.showNeutral = s_picker.showHostile = s_picker.ok = s_picker.cancel = NULL;
         s_picker.composition = NULL;
         s_picker.leaderBox = NULL;
@@ -208,8 +218,9 @@ namespace
     // box leaves 13 px each side). Measured on a throwaway widget.
     int fitWidth(MyGUI::Widget* parent, const char* skin, const std::string& text)
     {
+        // (the Resident AI window measures with no picker open: row 0)
         MyGUI::TextBox* probe = parent->createWidget<MyGUI::TextBox>(skin, 0, 0, 2000,
-            s_picker.row * 2, MyGUI::Align::Default);
+            std::max(s_picker.row * 2, 60), MyGUI::Align::Default);
         probe->setVisible(false);
         probe->setCaption(text);
         int textW = probe->getTextSize().width;
@@ -235,7 +246,7 @@ namespace
         s_picker.fieldW = cw - s_picker.fieldX - s_picker.pad;
         MyGUI::Widget* fields[] = { s_picker.factionChoice, s_picker.showAllied,
             s_picker.showNeutral, s_picker.showHostile, s_picker.role, s_picker.squad,
-            s_picker.preset };
+            s_picker.preset, s_picker.aiChoice, s_picker.showAllAi };
         for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i)
             if (fields[i])
                 fields[i]->setSize(s_picker.fieldW, s_picker.row);
@@ -451,12 +462,42 @@ namespace
             s_picker.cancel->setPosition(cw / 2 + pad / 2, buttonsY);
     }
 
+    std::string chosenAi()
+    {
+        size_t a = selected(s_picker.aiChoice);
+        return a < s_picker.aiPackages.size() ? s_picker.aiPackages[a].id : "";
+    }
+
+    // the AI packages (the default's label names the squad's own), keeping
+    // the chosen one
+    void refillAi()
+    {
+        if (!s_picker.aiChoice)
+            return;
+        size_t s = selected(s_picker.squad);
+        std::string squad = s < s_picker.squads.size() ? s_picker.squads[s].id : "";
+        bool all = s_picker.showAllAi && s_picker.showAllAi->getStateSelected();
+        int chosen = 0;
+        ai::packageOptions(all, squad, chosenAi(), s_picker.aiPackages, chosen);
+        fill(s_picker.aiChoice, s_picker.aiPackages, chosen);
+    }
+
+    void onAiToggled(MyGUI::Widget* sender)
+    {
+        MyGUI::Button* b = sender ? sender->castType<MyGUI::Button>(false) : NULL;
+        if (!b)
+            return;
+        b->setStateSelected(!b->getStateSelected());
+        refillAi();
+    }
+
     // a new merchant: its composition, and its own preset if the house has it
     void squadChanged()
     {
         size_t i = selected(s_picker.squad);
         if (i >= s_picker.squads.size())
             return;
+        refillAi();
         buildComposition(s_picker.squads[i].id);
         relabelPresets(s_picker.squads[i].id);
         int preset = merchant::compatiblePreset(s_picker.squads[i].id, s_picker.presets);
@@ -552,15 +593,17 @@ namespace
         ponlog::event(LogLine("picker_ok").b("ok", ok)
             .s("squad", s < s_picker.squads.size() ? s_picker.squads[s].id : "")
             .s("preset", p < s_picker.presets.size() ? s_picker.presets[p].id : "")
-            .s("counts", countsText).s("faction", chosenFaction()).i("designation", chosenRole()));
+            .s("counts", countsText).s("faction", chosenFaction()).i("designation", chosenRole())
+            .s("ai", chosenAi()));
         if (ok)
         {
             std::string squad = s_picker.squads[s].id;
             std::string faction = chosenFaction();
             std::string preset = s_picker.presets[p].id;
+            std::string aiPackage = chosenAi();
             int role = chosenRole();
             closePicker();
-            merchant::add(b, squad, preset, counts, faction, role);
+            merchant::add(b, squad, preset, counts, faction, role, aiPackage);
         }
         else
             closePicker();
@@ -622,9 +665,12 @@ namespace
         return b;
     }
 
+    void closeAiWindow();
+
     void openPicker(Building* b)
     {
         closePicker();
+        closeAiWindow();
         MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
         if (!gui || !b)
             return;
@@ -652,7 +698,7 @@ namespace
         s_picker.pad = pad;
         // column 1: wide enough for its longest text, here or in the
         // composition below
-        const char* firsts[] = { "Faction", "Building", "Squad", "Interior", "Leader",
+        const char* firsts[] = { "Faction", "Building", "Squad", "Interior", "AI package", "Leader",
             "Random", "Squad 9", "Animal 9", "Housemates 9" };
         int labelW = 0;
         for (size_t i = 0; i < sizeof(firsts) / sizeof(firsts[0]); ++i)
@@ -688,6 +734,15 @@ namespace
         label(client, pad, y, labelW, row, "Interior");
         s_picker.preset = combo(client, 2 * pad + labelW, y, fieldW, row, s_picker.presets,
             presetChosen);
+        y += row + pad;
+        label(client, pad, y, labelW, row, "AI package");
+        s_picker.aiChoice = combo(client, 2 * pad + labelW, y, fieldW, row, s_picker.aiPackages,
+            -1);
+        y += row + pad;
+        s_picker.showAllAi = tick(client, 2 * pad + labelW, y, fieldW, row,
+            "SHOW ALL AI PACKAGES", false);
+        s_picker.showAllAi->eventMouseButtonClick -= MyGUI::newDelegate(onToggled);
+        s_picker.showAllAi->eventMouseButtonClick += MyGUI::newDelegate(onAiToggled);
         y += row + 2 * pad;
         s_picker.top = y;
         int bw = cw / 3;
@@ -707,6 +762,219 @@ namespace
             .i("presets", static_cast<long>(s_picker.presets.size() - 1)));
     }
 
+    // ---- the Resident AI window: the resident squad's package, chosen from
+    // the same list as the picker's, with what each package does
+
+    struct AiWindow
+    {
+        MyGUI::Window* window;
+        MyGUI::TextBox* squadBox;
+        MyGUI::TextBox* runningBox;
+        MyGUI::ComboBox* choice;
+        MyGUI::Button* showAll;
+        MyGUI::ListBox* goals;
+        MyGUI::Button* apply;
+        MyGUI::Button* close;
+        hand building;
+        std::string squadId;  // the resident squad's template
+        std::vector<merchant::Option> packages;
+    };
+    AiWindow s_ai;
+
+    void closeAiWindow()
+    {
+        if (s_ai.window)
+        {
+            s_ai.window->setVisible(false);
+            s_toDestroy.push_back(s_ai.window);
+        }
+        s_ai.window = NULL;
+        s_ai.squadBox = s_ai.runningBox = NULL;
+        s_ai.choice = NULL;
+        s_ai.showAll = s_ai.apply = s_ai.close = NULL;
+        s_ai.goals = NULL;
+    }
+
+    Platoon* aiSquad()
+    {
+        Building* b = s_ai.building.isValid() ? s_ai.building.getBuilding() : NULL;
+        return b && merchant::offerAiEdit(b) ? ai::residentSquad(b) : NULL;
+    }
+
+    std::string aiChosen()
+    {
+        size_t i = selected(s_ai.choice);
+        return i < s_ai.packages.size() ? s_ai.packages[i].id : "";
+    }
+
+    // what the squad has now: its chosen package (or its template's) and the
+    // one running
+    void showAiState()
+    {
+        Platoon* p = aiSquad();
+        if (!s_ai.runningBox)
+            return;
+        if (!p)
+        {
+            s_ai.runningBox->setCaption("(no resident squad)");
+            if (s_ai.apply)
+                s_ai.apply->setEnabled(false);
+            return;
+        }
+        std::string chosen = squads::replacementAI(p);
+        std::string running = squads::currentPackage(p);
+        std::string text = ai::packageName(chosen);
+        if (!running.empty() && running != chosen)
+            text += ", running " + ai::packageName(running);
+        s_ai.runningBox->setCaption(text);
+    }
+
+    void showGoals()
+    {
+        if (!s_ai.goals)
+            return;
+        std::vector<ai::Line> lines;
+        ai::goalLines(aiChosen(), s_ai.squadId, lines);
+        s_ai.goals->removeAllItems();
+        for (size_t i = 0; i < lines.size(); ++i)
+        {
+            std::string text = lines[i].text;
+            if (lines[i].kind == ai::Line::ROLE)
+            {
+                if (i)
+                    s_ai.goals->addItem("");
+                for (size_t c = 0; c < text.size(); ++c)
+                    text[c] = static_cast<char>(std::toupper(static_cast<unsigned char>(text[c])));
+            }
+            s_ai.goals->addItem(text);
+        }
+        s_ai.goals->beginToItemFirst();
+    }
+
+    void refillAiWindow(const std::string& keep)
+    {
+        bool all = s_ai.showAll && s_ai.showAll->getStateSelected();
+        int chosen = 0;
+        ai::packageOptions(all, s_ai.squadId, keep, s_ai.packages, chosen);
+        fill(s_ai.choice, s_ai.packages, chosen);
+        showGoals();
+    }
+
+    void onAiWindowChosen(MyGUI::ComboBox*, size_t)
+    {
+        showGoals();
+    }
+
+    void onAiWindowToggled(MyGUI::Widget* sender)
+    {
+        MyGUI::Button* b = sender ? sender->castType<MyGUI::Button>(false) : NULL;
+        if (!b)
+            return;
+        b->setStateSelected(!b->getStateSelected());
+        refillAiWindow(aiChosen());
+    }
+
+    void onAiApply(MyGUI::Widget*)
+    {
+        Platoon* p = aiSquad();
+        std::string id = aiChosen();
+        ponlog::event(LogLine("ai_window_apply").b("squad", p != NULL).s("package", id)
+            .s("before", p ? squads::replacementAI(p) : ""));
+        if (p)
+            ai::apply(p, id);
+        showAiState();
+    }
+
+    void onAiClose(MyGUI::Widget*)
+    {
+        closeAiWindow();
+    }
+
+    void onAiWindowButton(MyGUI::Window*, const std::string& name)
+    {
+        if (name == "close")
+            closeAiWindow();
+    }
+
+    void openAiWindow(Building* b)
+    {
+        closeAiWindow();
+        closePicker();
+        MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
+        Platoon* p = b ? ai::residentSquad(b) : NULL;
+        if (!gui || !p)
+            return;
+        s_ai.building = hand(b);
+        s_ai.squadId = ai::residentTemplate(b);
+
+        const MyGUI::IntSize& screen = MyGUI::RenderManager::getInstance().getViewSize();
+        int row = std::max(26, screen.height * 28 / 1000);
+        int pad = row / 3;
+        int w = std::max(560, screen.width * 40 / 100);
+        int listH = row * 16;
+        int clientH = pad + 4 * (row + pad) + pad + listH + pad + row + pad;
+        int h = clientH + row * 2;  // the frame, corrected below
+        MyGUI::Window* win = gui->createWidget<MyGUI::Window>("Kenshi_WindowCX",
+            (screen.width - w) / 2, (screen.height - h) / 2, w, h, MyGUI::Align::Default,
+            "Window", "PlayerOutpostNPCsResidentAI");
+        win->setCaption("Resident AI: " + b->getName());
+        win->eventWindowButtonPressed += MyGUI::newDelegate(onAiWindowButton);
+        s_ai.window = win;
+        MyGUI::Widget* client = win->getClientWidget();
+        // the frame around the client, then the window sized to the content
+        int frameH = win->getHeight() - client->getHeight();
+        win->setCoord((screen.width - w) / 2, std::max(0, (screen.height - clientH - frameH) / 2),
+            w, std::min(screen.height, clientH + frameH));
+        int cw = client->getWidth();
+
+        const char* firsts[] = { "Squad", "Package", "AI package" };
+        int labelW = 0;
+        for (size_t i = 0; i < sizeof(firsts) / sizeof(firsts[0]); ++i)
+            labelW = std::max(labelW, fitWidth(client, "Kenshi_TextboxStandardText", firsts[i]));
+        int fieldX = 2 * pad + labelW;
+        int fieldW = cw - fieldX - pad;
+        int y = pad;
+        label(client, pad, y, labelW, row, "Squad");
+        GameData* tpl = squads::aiTemplate(p);
+        std::string squadName = tpl ? tpl->name : s_ai.squadId;
+        s_ai.squadBox = label(client, fieldX, y, fieldW, row, squadName);
+        y += row + pad;
+        label(client, pad, y, labelW, row, "Package");
+        s_ai.runningBox = label(client, fieldX, y, fieldW, row, "");
+        y += row + pad;
+        label(client, pad, y, labelW, row, "AI package");
+        std::vector<merchant::Option> none;
+        s_ai.choice = combo(client, fieldX, y, fieldW, row, none, -1);
+        s_ai.choice->eventComboAccept += MyGUI::newDelegate(onAiWindowChosen);
+        y += row + pad;
+        s_ai.showAll = client->createWidget<MyGUI::Button>("Kenshi_TickButton1",
+            fieldX, y, fieldW, row, MyGUI::Align::Default);
+        s_ai.showAll->setCaption("SHOW ALL AI PACKAGES");
+        s_ai.showAll->setStateSelected(false);
+        s_ai.showAll->eventMouseButtonClick += MyGUI::newDelegate(onAiWindowToggled);
+        y += row + 2 * pad;
+        s_ai.goals = client->createWidget<MyGUI::ListBox>("Kenshi_ListBox",
+            pad, y, cw - 2 * pad, listH, MyGUI::Align::Default);
+        y += listH + pad;
+        int bw = cw / 3;
+        s_ai.apply = client->createWidget<MyGUI::Button>("Kenshi_Button1",
+            cw / 2 - bw - pad / 2, y, bw, row, MyGUI::Align::Default);
+        s_ai.apply->setCaption("Apply");
+        s_ai.apply->eventMouseButtonClick += MyGUI::newDelegate(onAiApply);
+        s_ai.close = client->createWidget<MyGUI::Button>("Kenshi_Button1",
+            cw / 2 + pad / 2, y, bw, row, MyGUI::Align::Default);
+        s_ai.close->setCaption("Close");
+        s_ai.close->eventMouseButtonClick += MyGUI::newDelegate(onAiClose);
+
+        refillAiWindow(squads::replacementAI(p));
+        showAiState();
+        MyGUI::LayerManager::getInstance().upLayerItem(win);
+        ponlog::event(LogLine("ai_window_open").s("building", b->getName())
+            .s("squad", s_ai.squadId).s("replacement", squads::replacementAI(p))
+            .s("current", squads::currentPackage(p))
+            .i("packages", static_cast<long>(s_ai.packages.size())));
+    }
+
     // The buttons are a line in the selected building's own panel, made the
     // way the door's "Open/Close" line is (DatapanelGUI::setLineTextButton,
     // category 6, width 1.0, skin Kenshi_Button2): the game sizes, places and
@@ -716,14 +984,28 @@ namespace
     const int PANEL_CATEGORY = 6;
     hand s_panelBuilding;  // the building whose panel last got the line
     bool s_panelClicked = false;
+    bool s_aiClicked = false;
 
     void onPanelClick(MyGUI::Widget*)
     {
         s_panelClicked = true;
     }
 
+    void onAiPanelClick(MyGUI::Widget*)
+    {
+        s_aiClicked = true;
+    }
+
     void actOnPanelClick()
     {
+        if (s_aiClicked)
+        {
+            s_aiClicked = false;
+            Building* b = s_panelBuilding.isValid() ? s_panelBuilding.getBuilding() : NULL;
+            ponlog::event(LogLine("panel_ai_click").s("building", b ? b->getName() : ""));
+            if (b && merchant::offerAiEdit(b))
+                openAiWindow(b);
+        }
         if (!s_panelClicked)
             return;
         s_panelClicked = false;
@@ -772,6 +1054,12 @@ namespace
             closePicker();
             out = true;
         }
+        if (s_ai.window)
+        {
+            ponlog::event(LogLine("ai_window_esc"));
+            closeAiWindow();
+            out = true;
+        }
         return out;
     }
 }
@@ -796,6 +1084,8 @@ void installUi()
 namespace
 {
     const char* const SPACER_KEY = " ";
+    const char* const AI_KEY = "AI:";
+    const char* const AI_CAPTION = "Resident AI";
 
     DataPanelLine* findLine(DatapanelGUI* panel, const char* key)
     {
@@ -806,12 +1096,14 @@ namespace
         return line == cat->second.end() ? NULL : line->second;
     }
 
+    // The key text ("Residents:", "AI:") only names the line: it is never
+    // shown, since it overlaps the full-width button.
     void showLine(DataPanelLine* line, bool on)
     {
         if (!line)
             return;
         if (line->w1)
-            line->w1->setVisible(on);
+            line->w1->setVisible(false);
         if (line->w2)
             line->w2->setVisible(on);
     }
@@ -831,6 +1123,15 @@ void panelButtons(Building* self, DatapanelGUI* panel, int category, bool fromDo
     bool evict = !add && g_settings.showButtons && merchant::offerEvict(b);
     DataPanelLine_Button* line = static_cast<DataPanelLine_Button*>(findLine(panel, PANEL_KEY));
     DataPanelLine* spacer = findLine(panel, SPACER_KEY);
+    // under Evict (made after it, so placed below it): with Evict only
+    bool aiEdit = evict && g_settings.showAiButton && merchant::offerAiEdit(b);
+    DataPanelLine_Button* aiLine = static_cast<DataPanelLine_Button*>(findLine(panel, AI_KEY));
+    if (!aiEdit)
+    {
+        showLine(aiLine, false);
+        if (aiLine && aiLine->button)
+            aiLine->button->setVisible(false);
+    }
     if (!add && !evict)
     {
         showLine(spacer, false);
@@ -855,4 +1156,13 @@ void panelButtons(Building* self, DatapanelGUI* panel, int category, bool fromDo
     // once per button: a delegate already there is removed first
     line->button->eventMouseButtonClick -= MyGUI::newDelegate(onPanelClick);
     line->button->eventMouseButtonClick += MyGUI::newDelegate(onPanelClick);
+    if (!aiEdit)
+        return;
+    aiLine = panel->setLineTextButton(AI_KEY, AI_CAPTION, PANEL_CATEGORY, 1.0f, "Kenshi_Button2");
+    showLine(aiLine, true);
+    if (!aiLine || !aiLine->button)
+        return;
+    aiLine->button->setVisible(true);
+    aiLine->button->eventMouseButtonClick -= MyGUI::newDelegate(onAiPanelClick);
+    aiLine->button->eventMouseButtonClick += MyGUI::newDelegate(onAiPanelClick);
 }

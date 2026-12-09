@@ -1,6 +1,6 @@
 // A button on the last tab (MODS) of Kenshi's options screen opens our settings
 // window, as sparring-redux and RE_Kenshi do: whether the Add resident / Evict
-// line shows in a building's panel, and debug logging.
+// line and the Resident AI line show in a building's panel, and debug logging.
 #include "Hook.h"
 #include "Log.h"
 #include "Settings.h"
@@ -30,6 +30,7 @@ namespace
     {
         saveSettings();
         ponlog::always(LogLine("settings").b("show_buttons", g_settings.showButtons)
+            .b("show_ai_button", g_settings.showAiButton)
             .b("debug", g_settings.debugLog));
     }
 
@@ -43,24 +44,36 @@ namespace
     }
 
     // smaller than the skin's own text, in step with the screen
-    void shrinkText(MyGUI::TextBox* label)
+    int fontHeight()
     {
-        label->setFontHeight(
-            MyGUI::RenderManager::getInstance().getViewSize().height * 17 / 1000);
+        return MyGUI::RenderManager::getInstance().getViewSize().height * 17 / 1000;
     }
 
-    void addTick(MyGUI::Widget* parent, float y, const char* caption, bool value,
+    // Rows are laid out in pixels, in the proportions of sparring-redux's
+    // settings window (measured there as multiples of the font height): a
+    // label and a square tick box centred on it, rows 2.1 fonts apart.
+    int rowPitch() { return fontHeight() * 21 / 10; }
+    int topPad() { return fontHeight() * 11 / 20; }
+    int sidePad() { return fontHeight() * 23 / 20; }
+
+    void addTick(MyGUI::Widget* parent, int row, const char* caption, bool value,
         void (*handler)(MyGUI::Widget*), const char* name)
     {
-        MyGUI::TextBox* label = parent->createWidgetReal<MyGUI::TextBox>(
-            "Kenshi_GenericTextBoxFlat", 0.04f, y, 0.84f, 0.40f, MyGUI::Align::Default,
-            std::string(name) + "Label");
+        const int labelH = fontHeight() * 17 / 10, box = fontHeight() * 16 / 10;
+        const int top = topPad() + row * rowPitch();
+        const int boxLeft = parent->getWidth() - sidePad() - box;
+        MyGUI::TextBox* label = parent->createWidget<MyGUI::TextBox>(
+            "Kenshi_GenericTextBoxFlat",
+            MyGUI::IntCoord(sidePad(), top, boxLeft - 2 * sidePad(), labelH),
+            MyGUI::Align::Default, std::string(name) + "Label");
         label->setCaption(caption);
-        shrinkText(label);
-        MyGUI::Button* box = parent->createWidgetReal<MyGUI::Button>("Kenshi_TickBoxSkin",
-            0.905f, y + 0.035f, 0.055f, 0.33f, MyGUI::Align::Default, name);
-        box->setStateSelected(value);
-        box->eventMouseButtonClick += MyGUI::newDelegate(handler);
+        label->setFontHeight(fontHeight());
+        label->setTextAlign(MyGUI::Align::Left | MyGUI::Align::VCenter);
+        MyGUI::Button* tick = parent->createWidget<MyGUI::Button>("Kenshi_TickBoxSkin",
+            MyGUI::IntCoord(boxLeft, top + (labelH - box) / 2, box, box),
+            MyGUI::Align::Default, name);
+        tick->setStateSelected(value);
+        tick->eventMouseButtonClick += MyGUI::newDelegate(handler);
     }
 
     void onWindowButton(MyGUI::Window* sender, const std::string& name)
@@ -72,15 +85,23 @@ namespace
     void createSettingsWindow()
     {
         s_window = MyGUI::Gui::getInstance().createWidgetReal<MyGUI::Window>("Kenshi_WindowCX",
-            0.36f, 0.40f, 0.28f, 0.17f, MyGUI::Align::Center, "Window",
+            0.36f, 0.38f, 0.28f, 0.24f, MyGUI::Align::Center, "Window",
             "PlayerOutpostNPCsWindow");
         s_window->setCaption("Player Outpost NPCs");
         s_window->eventWindowButtonPressed += MyGUI::newDelegate(onWindowButton);
         MyGUI::Widget* client = s_window->getClientWidget();
-        addTick(client, 0.06f, "Show add resident/evict buttons", g_settings.showButtons,
+        addTick(client, 0, "Show add resident/evict buttons", g_settings.showButtons,
             onTick<&Settings::showButtons>, "PlayerOutpostNPCsShowButtons");
-        addTick(client, 0.52f, "Debug logging", g_settings.debugLog,
+        addTick(client, 1, "Show resident AI button", g_settings.showAiButton,
+            onTick<&Settings::showAiButton>, "PlayerOutpostNPCsShowAiButton");
+        addTick(client, 2, "Debug logging", g_settings.debugLog,
             onTick<&Settings::debugLog>, "PlayerOutpostNPCsDebug");
+        // shrink the window to its three rows, keeping it centred
+        const int frame = s_window->getHeight() - client->getHeight();
+        const int height = frame + 2 * topPad() + 3 * rowPitch();
+        const int viewH = MyGUI::RenderManager::getInstance().getViewSize().height;
+        s_window->setCoord(s_window->getLeft(), (viewH - height) / 2, s_window->getWidth(),
+            height);
     }
 
     void onOpen(MyGUI::Widget*)

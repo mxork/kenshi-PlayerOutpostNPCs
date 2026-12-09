@@ -12,6 +12,8 @@ namespace merchant
     // what the buttons offer for this building
     bool offerAdd(Building* b);
     bool offerEvict(Building* b);
+    // the Resident AI line: a resident building with its resident squad
+    bool offerAiEdit(Building* b);
 
     // given to a merchant this session
     bool converted(Building* b);
@@ -66,9 +68,11 @@ namespace merchant
 
     // preset "" keeps the furniture; counts: per slot, -1 = as the template
     // decides; faction: the chosen one, for squads without their own;
-    // designation: a BuildingDesignation; public as the squad's "public day"
+    // designation: a BuildingDesignation; public as the squad's "public day";
+    // aiPackage: an AI_PACKAGE ID for the resident squad ("" = its template's)
     void add(Building* b, const std::string& squadId, const std::string& preset,
-        const std::vector<int>& counts, const std::string& faction, int designation);
+        const std::vector<int>& counts, const std::string& faction, int designation,
+        const std::string& aiPackage);
     void evict(Building* b);
 
     // logs the selected building once each time the selection changes
