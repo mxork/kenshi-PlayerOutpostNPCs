@@ -128,8 +128,21 @@ python3 -I - "$VDF" "$APPID" "$ITEM" "$PWD/mod" "$PWD/mod/_$NAME.img" "$VISIBILI
     "$TITLE" steam_description.txt "v$VERSION: $NOTE" <<'EOF'
 import sys
 out, appid, item, folder, preview, vis, title, desc, note = sys.argv[1:]
+# steamcmd's KeyValues parser takes no escapes: a " ends the string (v0.6's
+# first run failed to parse). Straight double quotes become curly ones.
+def curly(s):
+    out, open_ = [], True
+    for c in s:
+        if c == '"':
+            out.append('\u201c' if open_ else '\u201d')
+            open_ = not open_
+        else:
+            out.append(c)
+    return ''.join(out)
 def q(s):
-    return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
+    s = curly(s)
+    assert '"' not in s
+    return '"' + s + '"'
 fields = [('appid', appid), ('publishedfileid', item), ('contentfolder', folder),
           ('previewfile', preview), ('visibility', vis), ('title', title),
           ('description', open(desc, encoding='utf-8').read().rstrip('\n')),
