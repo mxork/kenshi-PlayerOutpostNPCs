@@ -1,6 +1,5 @@
 CLAUDE.md
 TESTING.md
-PUBLIC.md
 REVIEW.md
 build/
 re/
@@ -12,5 +11,5 @@ mod/LICENSE
 mod/settings.ini
 steam_description.txt
 __pycache__/
-NPC_AI_EDITOR.md
 compat/
+notes.sql
