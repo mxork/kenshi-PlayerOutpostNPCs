@@ -1,6 +1,6 @@
 #include <windows.h>
-// "Add resident" and "Evict", a column of buttons at the lower left while a
-// building is selected (placed like Rename Buildings' button), and the main loop.
+// "Add resident", "Evict" and "Resident AI": lines in the selected building's
+// info panel; the picker and the Resident AI window; and the main loop.
 #include "Ai.h"
 #include "Hook.h"
 #include "Merchant.h"

@@ -155,6 +155,7 @@ namespace
             .i("resident_count", p.residentCount).s("layout", p.layout)
             .i("furniture", p.furniture).i("shop_counters", p.shopCounters)
             .i("item_groups", p.itemGroups).i("designation", p.designation)
+            .i("furniture_foreign", p.furnitureForeign).i("furniture_player", p.furniturePlayer)
             .s("replacement_ai", p.replacementAI).s("current_ai", p.currentPackage)
             .b("home_town_set", p.homeTownSet).b("home_town_is_town", p.homeTownIsTown);
         return line;
@@ -459,6 +460,74 @@ namespace
         return addEvictCase(c, "A", SHOP_CLOTHES_HOLY, "Residential Small", SHOP_24HR, 0);
     }
 
+    // after Kenshi's Import of the reference save (import=1): the resident
+    // houses C and D are carried over with their faction, template and
+    // furniture, and get residents again; the player's A and B as before
+    const DWORD IMPORT_ZONE_TIMEOUT_MS = 180000;
+    bool caseImport(Case& c)
+    {
+        if (c.step == 0)
+        {
+            // the outpost's zone loaded: the player's own house A is there
+            if (!fixture("A") && inStep(c) < IMPORT_ZONE_TIMEOUT_MS)
+                return false;
+            check(c, "outpost_loaded", fixture("A") != NULL);
+            next(c);
+            return false;
+        }
+        if (c.step == 1)
+        {
+            if (inStep(c) < SETTLE_MS)
+                return false;
+            merchant::Probe cc = merchant::probe(fixture("C"));
+            merchant::Probe d = merchant::probe(fixture("D"));
+            ponlog::always(describe("test_detail", "C", fixture("C")));
+            ponlog::always(describe("test_detail", "D", fixture("D")));
+            check(c, "C_carried_resident", cc.residentBuilding
+                && cc.residentsTemplate == SHOP_CLOTHES_HOLY && cc.faction == "The Holy Nation");
+            check(c, "D_carried_resident", d.residentBuilding);
+            // the preset once, not twice. A normal load of testpon1 has 43 and
+            // 49 pieces; the preset the game builds again after the import
+            // (populateBuilding) has no carpets and plain torch posts
+            // instead of electrical ones (test 2026-12-10): 39 and 45
+            check(c, "C_preset_once", cc.furniture >= 39 && cc.furniture <= 43
+                && cc.itemGroups == 19);
+            check(c, "D_preset_once", d.furniture >= 45 && d.furniture <= 49
+                && d.shopCounters == 1 && d.itemGroups == 24);
+            merchant::Probe a = merchant::probe(fixture("A"));
+            merchant::Probe b = merchant::probe(fixture("B"));
+            check(c, "A_player", a.valid && a.playerOwned);
+            check(c, "B_player_3_pieces", b.valid && b.playerOwned && b.furniture == 3);
+            next(c);
+            return false;
+        }
+        // the refilled squads load, then their characters are made
+        merchant::Probe wc = merchant::probe(fixture("C"));
+        merchant::Probe wd = merchant::probe(fixture("D"));
+        bool up = wc.residentsActive && wc.residentCount > 0 && wd.residentsActive
+            && wd.residentCount > 0 && merchant::factoryIdle();
+        if (!up && inStep(c) < RESIDENTS_TIMEOUT_MS)
+            return false;
+        merchant::Probe cc = merchant::probe(fixture("C"));
+        merchant::Probe d = merchant::probe(fixture("D"));
+        ponlog::always(describe("test_detail", "C", fixture("C")));
+        ponlog::always(describe("test_detail", "D", fixture("D")));
+        check(c, "C_residents", cc.residentsActive && cc.residentCount > 0);
+        check(c, "D_residents", d.residentsActive && d.residentCount > 0);
+        check(c, "C_offer_evict", cc.offerEvict);
+        // carried from the old squads: D's package, C's 3 characters (a
+        // trader and 2 guards in its platoon file)
+        check(c, "D_ai_shop24", d.replacementAI == SHOP_24HR && d.currentPackage == SHOP_24HR,
+            describe("test_detail", "D", fixture("D")));
+        check(c, "C_3_residents", cc.residentCount == 3, describe("test_detail", "C", fixture("C")));
+        // every piece the house's: carried ones and those the preset rebuilt
+        check(c, "C_furniture_house_faction", cc.furniture > 0 && cc.furnitureForeign == 0);
+        check(c, "D_furniture_house_faction", d.furniture > 0 && d.furnitureForeign == 0);
+        merchant::Probe b = merchant::probe(fixture("B"));
+        check(c, "B_furniture_player", b.furniture == 3 && b.furnitureForeign == 0);
+        return true;
+    }
+
     Case s_cases[] = {
         { "fixtures", caseFixtures, 0, 0, 0 },
         { "residents_load", caseResidentsLoad, 0, 0, 0 },
@@ -468,6 +537,7 @@ namespace
         { "add_B_none", caseAddBNone, 0, 0, 0 },
         { "gate_E", caseGateE, 0, 0, 0 },
         { "add_A_ai", caseAddAWithAi, 0, 0, 0 },
+        { "import", caseImport, 0, 0, 0 },
     };
     const size_t CASE_COUNT = sizeof(s_cases) / sizeof(s_cases[0]);
     size_t s_caseIndex = 0;
@@ -475,6 +545,11 @@ namespace
     bool wanted(const char* name)
     {
         std::string list = "," + ini("cases", "all") + ",";
+        // the import case needs an imported world, the others a loaded one
+        if (std::string(name) == "import")
+            return ini("import") == "1";
+        if (ini("import") == "1")
+            return list.find(std::string(",") + name + ",") != std::string::npos;
         return list == ",all," || list.find(std::string(",") + name + ",") != std::string::npos;
     }
 
@@ -537,6 +612,19 @@ namespace
         sm->location = slashLike(location, theirs);
         ponlog::always(LogLine("test_load_set").s("their_location", theirs)
             .s("location", sm->location).s("name", sm->name).i("signal", sm->signal));
+        if (ini("import") == "1")
+        {
+            // what SaveManager::import (0x47aa80) sets for SaveManager::execute
+            // to call importGame. Flags: the import menu's tick boxes
+            // (ImportGameMenu constructor 0x4808c0) | 2 (importPress):
+            // 0x1 reset squad positions, 0x4 buildings, 0x8 research,
+            // 0x10 dead NPCs, 0x20 relations. Default: every import option
+            // on, positions kept
+            sm->signal = 3;
+            sm->flags = static_cast<int>(std::strtoul(ini("import_flags", "0x3e").c_str(), NULL, 0));
+            ponlog::always(LogLine("test_import").s("name", sm->name)
+                .s("location", sm->location).i("flags", sm->flags));
+        }
         ponlog::flush();
         enter(LOADING);
     }

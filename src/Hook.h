@@ -24,3 +24,4 @@ void installUi();       // Ui.cpp: the buttons and the main loop
 void installOptionsUi(); // OptionsUi.cpp: the settings window
 void installTrace();    // Trace.cpp: hooks that only log
 void installWipeLog();  // Wipe.cpp: log what clears a resident house's interior
+void installImport();   // Import.cpp: keep resident houses through Import

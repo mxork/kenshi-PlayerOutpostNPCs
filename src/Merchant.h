@@ -91,8 +91,29 @@ namespace merchant
     // and createRandomSquad (applies the chosen counts)
     void install();
 
-    // follow-up snapshots of buildings acted on
+    // follow-up snapshots of buildings acted on; refills resident houses
+    // after an import
     void frame();
+
+    // the world was made by Kenshi's Import (Import.cpp; a normal load
+    // clears it): resident houses loaded from then on get new residents
+    // if none live there (Import never carries their squads). Either way
+    // forgets the last import's squads.
+    void setImported(bool imported);
+
+    // an old resident squad of a carried house, from the imported save
+    struct CarriedSquad
+    {
+        std::string squad;      // its template's string ID
+        std::string aiPackage;  // its replacementAI ("" = the template's)
+        int charCount;
+        // each member's character template, from its platoon file (empty
+        // if the squad was never activated: then only charCount is known)
+        std::vector<std::string> members;
+        CarriedSquad() : charCount(0) {}
+    };
+    // the squads homed in the carried house at that position (world)
+    void rememberCarried(float x, float y, float z, const std::vector<CarriedSquad>& squads);
 
     // ---- for the test mode (src/Test.cpp)
     struct Probe
@@ -106,12 +127,15 @@ namespace merchant
         bool homeTownIsTown;   // the resident squad's home town is the building's town
         bool homeTownSet;      // the resident squad has a home town
         int residentCount, furniture, shopCounters, itemGroups, designation;
+        // furniture pieces not of the building's own faction; of those, the player's
+        int furnitureForeign, furniturePlayer;
         // VC++ 2010 leaves these unset for Probe() (non-POD struct)
         Probe() : valid(false), playerOwned(false), gate(false), residentBuilding(false),
             inPlayerTown(false), offerAdd(false), offerEvict(false), offerAiEdit(false),
             residents(false), residentsActive(false), homeTownIsTown(false),
             homeTownSet(false), residentCount(0), furniture(0),
-            shopCounters(0), itemGroups(0), designation(0) {}
+            shopCounters(0), itemGroups(0), designation(0), furnitureForeign(0),
+            furniturePlayer(0) {}
     };
     Probe probe(Building* b);
     // a top-level building (not furniture or a door) of this data type within

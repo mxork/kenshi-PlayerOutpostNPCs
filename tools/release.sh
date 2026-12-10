@@ -10,7 +10,7 @@
 #   5. .info: lastUpdate = now;
 #   6. steamcmd workshop_build_item (content folder mod/, preview image,
 #      title, visibility and tags from the .info, description, change note);
-#   7. download the item anonymously into build/ and compare every file;
+#   7. download the item into build/ and compare every file;
 #   8. copy the release files into the installed mod folder (as install.sh,
 #      plus the new .mod and .info);
 #   9. commit the .mod and .info and tag v<version> (no push).
@@ -18,8 +18,9 @@
 # Usage: STEAM_USER=<account> tools/release.sh "change note" [--dry-run]
 #   --dry-run: steps 1-5 on copies in build/release/ (mod/ untouched), and
 #   prints the VDF; nothing is uploaded, installed or committed.
-# One-time setup: log in to steamcmd yourself once (password, Steam Guard);
-# afterwards the cached login is used:  steamcmd +login <account> +quit
+# One-time setup: log in to steamcmd once in the isolated HOME (password,
+# Steam Guard); afterwards the cached login is used:
+#   HOME=$PWD/build/release/steamhome steamcmd +login <account> +quit
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -42,12 +43,28 @@ VERSION=$(sed -n 's/^#define PON_VERSION "\(.*\)"/\1/p' src/Config.h)
 
 die() { echo "release: $*" >&2; exit 1; }
 
+# steamcmd runs only under its own HOME (build/release/steamhome). With the
+# user's HOME, /usr/bin/steamcmd uses ~/.steam, whose root is the Steam
+# client's folder: an anonymous session there (2026-12-09) reconfigured Kenshi
+# to no depots and Steam deleted the whole install. Log in there once:
+#   HOME=$PWD/build/release/steamhome steamcmd +login <account> +quit
+STEAMHOME=$WORK/steamhome
+isolated() {
+    local root
+    root=$(readlink -f "$STEAMHOME/.steam/root")
+    [[ $root == "$STEAMHOME"/* ]] || die "steamcmd root $root is outside $STEAMHOME: refusing"
+}
+steamcmd_iso() { isolated; HOME=$STEAMHOME steamcmd "$@"; }
+
 [[ -n $VERSION ]] || die "no PON_VERSION in src/Config.h"
 if (( ! DRY )); then
     [[ -n ${STEAM_USER:-} ]] || die "set STEAM_USER to the Steam account that owns the item"
     [[ -z $(git status --porcelain) ]] || die "working tree not clean: commit first"
     ! git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null \
         || die "tag v$VERSION exists: bump PON_VERSION in src/Config.h"
+    [[ -d $STEAMHOME/.steam ]] \
+        || die "no isolated steamcmd login; run once: HOME=$STEAMHOME steamcmd +login $STEAM_USER +quit"
+    isolated
 fi
 running=$(ps -eo comm,args | grep -i kenshi_x64 | grep -v grep || true)
 [[ -z $running ]] || die "Kenshi is running; close it first"
@@ -129,16 +146,9 @@ if (( DRY )); then
     echo "-- dry run done: results in $OUT; mod/ untouched, nothing uploaded"
     exit 0
 fi
-# DISABLED (2026-12-09): steamcmd on this machine shares the Steam client's
-# library. An anonymous steamcmd session (workshop_download_item, no
-# force_install_dir) reconfigured Kenshi to no depots and Steam deleted the
-# whole install (15765 files). Do not run steamcmd here until it is proven
-# isolated (its own HOME, never ~/.steam), with the user's agreement.
-die "steamcmd steps disabled: steamcmd here can modify the Steam library (see the comment above)"
-STEAMDIR=$WORK/steamcmd
-mkdir -p "$STEAMDIR"
+mkdir -p "$WORK/steamcmd"
 log=$WORK/upload.log
-steamcmd +force_install_dir "$STEAMDIR" +login "$STEAM_USER" \
+steamcmd_iso +force_install_dir "$WORK/steamcmd" +login "$STEAM_USER" \
     +workshop_build_item "$VDF" +quit | tee "$log"
 # (steamcmd on Linux prints harmless "Failed to init SDL ..." lines)
 grep -q "Success" "$log" && ! grep -q "ERROR" "$log" \
@@ -146,7 +156,7 @@ grep -q "Success" "$log" && ! grep -q "ERROR" "$log" \
 
 echo "== 7. verify"
 rm -rf "$WORK/check"
-steamcmd +force_install_dir "$WORK/check" +login anonymous \
+steamcmd_iso +force_install_dir "$WORK/check" +login "$STEAM_USER" \
     +workshop_download_item "$APPID" "$ITEM" validate +quit | tail -2
 GOT=$WORK/check/steamapps/workshop/content/$APPID/$ITEM
 for f in "${FILES[@]}"; do cmp "mod/$f" "$GOT/$f" || die "Workshop copy of $f differs"; done

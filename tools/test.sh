@@ -10,6 +10,8 @@
 #   cases: comma list of case names (src/Test.cpp), default all
 #   default: the game runs inside gamescope's headless backend (no window);
 #   --window: a normal window instead (to watch; leave it alone)
+#   IMPORT=1: start with Kenshi's Import of the save instead of a load; runs
+#   the import case (and any cases named)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -65,7 +67,7 @@ trap cleanup EXIT
 rm -rf "$MODDIR/test"
 mkdir -p "$MODDIR/test"
 cp -a "test/save/$SAVE" "$MODDIR/test/"
-{ cat "$REF"; echo "cases=$CASES"; echo "quit=1"; } > "$MODDIR/pon_test.ini"
+{ cat "$REF"; echo "cases=$CASES"; echo "quit=1"; [[ -z ${IMPORT:-} ]] || echo "import=1"; } > "$MODDIR/pon_test.ini"
 ls -la "$MODDIR/pon_test.ini" "$MODDIR/test/$SAVE" | head -3
 
 start=$(date +%s)

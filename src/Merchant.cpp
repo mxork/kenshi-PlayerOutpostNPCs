@@ -43,6 +43,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -1091,6 +1092,335 @@ namespace
     };
 }
 
+namespace merchant
+{
+    // evict's (below)
+    int clearPresetFurniture(Building* b, const std::string& layout, int& found, int& emptied,
+        int& kept);
+    struct GroupCounts
+    {
+        int found, groupsDestroyed, itemsDestroyed, kept;
+    };
+    GroupCounts destroyInteriorGroups(Building* b);
+}
+
+namespace
+{
+    // ---- after an import (Import.cpp): resident houses come back without
+    // their squads; each is refilled once it has loaded and the factory is
+    // idle, as Add does, with the old squads' sizes and AI package as far as
+    // the imported save tells them
+
+    bool s_imported = false;
+
+    // populateBuilding with the chosen counts: the squad's slots through the
+    // createRandomSquad hook (setForced), the housemates' (further squads)
+    // set on the template for the call only and restored
+    bool populateCounted(Building* b, GameData* squad, const std::vector<int>& counts)
+    {
+        setForced(b, squad, counts);
+        // housemates: their slots follow the composition slots; set for the
+        // populate call only (it spawns them) and restored
+        std::vector<SlotRef> refs;
+        slotRefs(squad, refs);
+        std::vector<std::pair<size_t, TripleInt> > matesSaved;
+        Ogre::vector<GameDataReference>::type* mates = NULL;
+        if (squad->getReferenceListIfExists("housemates"))
+            mates = squad->_getReferenceList_nonConst("housemates");
+        for (size_t k = 0; mates && k < mates->size(); ++k)
+        {
+            size_t slot = refs.size() + k;
+            if (slot >= counts.size() || counts[slot] < 0)
+                continue;
+            matesSaved.push_back(std::make_pair(k, (*mates)[k].values));
+            (*mates)[k].values.value[0] = counts[slot];
+            (*mates)[k].values.value[1] = 0;
+        }
+        bool populated = sehPopulate(b);
+        for (size_t k = 0; k < matesSaved.size(); ++k)
+            (*mates)[matesSaved[k].first].values = matesSaved[k].second;
+        return populated;
+    }
+
+    struct Refill
+    {
+        hand building;
+        DWORD queued;
+    };
+    std::vector<Refill> s_refills;
+    const DWORD REFILL_DELAY_MS = 3000;
+
+    // what the old save said about each carried house's squads (Import.cpp),
+    // by the house's position
+    struct Carried
+    {
+        Ogre::Vector3 pos;
+        std::vector<merchant::CarriedSquad> squads;
+    };
+    std::vector<Carried> s_carried;
+
+    // horizontally: the saved instance's height need not be the building's
+    // (its state keeps a "world Y pos")
+    const std::vector<merchant::CarriedSquad>* carriedFor(Building* b, float& nearest)
+    {
+        Ogre::Vector3 p = b->getPosition();
+        nearest = -1.0f;
+        const std::vector<merchant::CarriedSquad>* found = NULL;
+        for (size_t i = 0; i < s_carried.size(); ++i)
+        {
+            float dx = s_carried[i].pos.x - p.x, dz = s_carried[i].pos.z - p.z;
+            float d = std::sqrt(dx * dx + dz * dz);
+            if (nearest < 0.0f || d < nearest)
+                nearest = d;
+            if (d < 2.0f && !found)
+                found = &s_carried[i].squads;
+        }
+        return found;
+    }
+
+    // Per-slot counts (the picker's order: slotRefs, then housemates) from
+    // the old squads: with a platoon file, each member's character template
+    // (the leader taken out first); unloaded squads (no file) only have a
+    // total, used when the squad has a single slot. Housemate slots: how
+    // many old squads of that template. -1: as the template decides.
+    std::vector<int> carriedCounts(GameData* squad, const std::vector<merchant::CarriedSquad>& old,
+        const merchant::CarriedSquad*& main, LogLine& log)
+    {
+        std::vector<int> counts;
+        main = NULL;
+        for (size_t i = 0; i < old.size() && !main; ++i)
+            if (old[i].squad == squad->stringID)
+                main = &old[i];
+        std::vector<SlotRef> refs;
+        slotRefs(squad, refs);
+        counts.assign(refs.size(), -1);
+        if (main)
+        {
+            std::vector<std::string> pool = main->members;
+            bool known = !pool.empty();
+            const Ogre::vector<GameDataReference>::type* leaders =
+                squad->getReferenceListIfExists("leader");
+            bool hasLeader = leaders && !leaders->empty();
+            if (known && hasLeader)
+            {
+                for (size_t k = 0; k < pool.size(); ++k)
+                {
+                    bool isLeader = false;
+                    for (size_t l = 0; l < leaders->size() && !isLeader; ++l)
+                        isLeader = (*leaders)[l].sid == pool[k];
+                    if (isLeader)
+                    {
+                        pool.erase(pool.begin() + k);
+                        break;
+                    }
+                }
+            }
+            if (known)
+            {
+                int random = -1;
+                for (size_t r = 0; r < refs.size(); ++r)
+                {
+                    if (!refs[r].list)
+                    {
+                        random = static_cast<int>(r);
+                        continue;
+                    }
+                    const std::string& id = (*refs[r].list)[refs[r].index].sid;
+                    int low = 0, high = 0;
+                    slotRange(squad, refs[r], low, high);
+                    int n = 0;
+                    for (size_t k = 0; k < pool.size();)
+                    {
+                        if (pool[k] == id && (n < high || high <= 0))
+                        {
+                            ++n;
+                            pool.erase(pool.begin() + k);
+                        }
+                        else
+                            ++k;
+                    }
+                    counts[r] = n;
+                }
+                if (random >= 0)
+                    counts[random] = static_cast<int>(pool.size());
+                log.i("unmatched", random >= 0 ? 0 : static_cast<long>(pool.size()));
+            }
+            else if (refs.size() == 1)
+                counts[0] = std::max(0, main->charCount - (hasLeader ? 1 : 0));
+            log.b("members_known", known).i("char_count", main->charCount);
+        }
+        const Ogre::vector<GameDataReference>::type* mates =
+            squad->getReferenceListIfExists("housemates");
+        for (size_t k = 0; mates && k < mates->size(); ++k)
+        {
+            int n = 0;
+            for (size_t i = 0; i < old.size(); ++i)
+                if (old[i].squad == (*mates)[k].sid)
+                    ++n;
+            counts.push_back(n);
+        }
+        std::string text;
+        for (size_t i = 0; i < counts.size(); ++i)
+        {
+            char buf[16];
+            std::sprintf(buf, "%s%d", i ? "," : "", counts[i]);
+            text += buf;
+        }
+        log.b("main_found", main != NULL).s("counts", text)
+            .s("ai_package", main ? main->aiPackage : std::string());
+        return counts;
+    }
+
+    void queueRefill(Building* b)
+    {
+        Refill r;
+        r.building = hand(b);
+        r.queued = GetTickCount();
+        s_refills.push_back(r);
+        ponlog::event(LogLine("import_refill_queued").s("building", b->getName()));
+    }
+
+    // anyone of the house's faction homed there (the house's saved
+    // "residents" handle is stale after an import)
+    bool anyoneHomed(Building* b)
+    {
+        if (residents(b))
+            return true;
+        std::vector<Platoon*> homed;
+        squads::homedAt(b->getFaction(), b, homed);
+        return !homed.empty();
+    }
+
+    int itemCount(Building* piece)
+    {
+        Inventory* inv = piece->getInventory();
+        return inv ? static_cast<int>(inv->getAllItems().size()) : 0;
+    }
+
+    // A safety net after populate (see clearCarriedPreset): every second
+    // piece of a type at the same spot goes (the one with fewer items).
+    // Test 2026-12-10 before clearCarriedPreset: 26 pieces doubled in
+    // testpon1's Clothes Shop.
+    int removeDoubledFurniture(Building* b)
+    {
+        lektor<Building*> all;
+        b->findAllFurnitureWithFunction(all, BF_ANY);
+        std::vector<Building*> pieces;
+        for (uint32_t i = 0; i < all.size(); ++i)
+            if (all[i])
+                pieces.push_back(all[i]);
+        std::vector<bool> gone(pieces.size(), false);
+        std::vector<hand> victims;
+        for (size_t i = 0; i < pieces.size(); ++i)
+        {
+            for (size_t j = i + 1; j < pieces.size() && !gone[i]; ++j)
+            {
+                if (gone[j] || pieces[i]->data != pieces[j]->data
+                    || pieces[i]->getPosition().distance(pieces[j]->getPosition()) > 0.5f)
+                    continue;
+                size_t v = itemCount(pieces[j]) <= itemCount(pieces[i]) ? j : i;
+                gone[v] = true;
+                victims.push_back(hand(pieces[v]));
+            }
+        }
+        int destroyed = 0, emptied = 0;
+        for (size_t i = 0; i < victims.size(); ++i)
+        {
+            Building* f = victims[i].isValid() ? victims[i].getBuilding() : NULL;
+            Inventory* inv = f ? f->getInventory() : NULL;
+            if (inv && inv->getAllItems().size() > 0 && sehClearInventory(inv))
+                ++emptied;
+            if (f && sehDestroy(f))
+                ++destroyed;
+        }
+        ponlog::event(LogLine("import_doubled_furniture").s("building", b->getName())
+            .i("pieces", static_cast<long>(pieces.size()))
+            .i("doubled", static_cast<long>(victims.size())).i("destroyed", destroyed)
+            .i("emptied", emptied));
+        return destroyed;
+    }
+
+    // populateBuilding furnishes the house again from its layout name (test
+    // 2026-12-10: Clothes Shop 33 pieces before, 72 after), so the carried
+    // preset pieces and the interior's item groups go first, as on evict;
+    // the player's own pieces stay
+    void clearCarriedPreset(Building* b)
+    {
+        std::string layout = layoutName(b);
+        if (layout.empty())
+            return;
+        int found = 0, emptied = 0, kept = 0;
+        int destroyed = merchant::clearPresetFurniture(b, layout, found, emptied, kept);
+        merchant::GroupCounts g = merchant::destroyInteriorGroups(b);
+        ponlog::event(LogLine("import_preset_cleared").s("building", b->getName())
+            .s("layout", layout).i("found", found).i("destroyed", destroyed).i("kept", kept)
+            .i("emptied", emptied).i("groups", g.groupsDestroyed).i("items", g.itemsDestroyed));
+    }
+
+    void refill(Building* b)
+    {
+        BuildingDesignation role = b->designation;
+        bool isPublic = b->publicDaytime;
+        clearCarriedPreset(b);
+        GameData* squad = b->residentSquadTemplate;
+        float nearest = -1.0f;
+        const std::vector<merchant::CarriedSquad>* old = carriedFor(b, nearest);
+        const merchant::CarriedSquad* main = NULL;
+        LogLine carried("import_carried_squads");
+        carried.s("building", b->getName()).b("found", old != NULL).f("nearest", nearest)
+            .i("remembered", static_cast<long>(s_carried.size()))
+            .i("old_squads", old ? static_cast<long>(old->size()) : 0);
+        std::vector<int> counts;
+        if (old && squad)
+            counts = carriedCounts(squad, *old, main, carried);
+        ponlog::event(carried);
+        bool populated = squad ? populateCounted(b, squad, counts) : sehPopulate(b);
+        removeDoubledFurniture(b);
+        // the old squad's AI package (its replacementAI), as Add applies one
+        if (main && !main->aiPackage.empty())
+        {
+            Platoon* rp = residents(b);
+            bool applied = rp && ai::apply(rp, main->aiPackage);
+            ponlog::always(LogLine("import_ai").s("building", b->getName())
+                .s("package", main->aiPackage).b("residents", rp != NULL).b("applied", applied));
+        }
+        sehDesignate(b, role, isPublic);
+        sehNotify(b);
+        claimFurniture(b, b->getFaction(), "import");
+        ponlog::always(describe("import_refill", b).b("populate_ok", populated)
+            .b("homed_after", anyoneHomed(b)));
+        watch(b, "import");
+    }
+
+    void refillImported()
+    {
+        using merchant::factoryIdle;
+        if (s_refills.empty() || !factoryIdle())
+            return;
+        DWORD now = GetTickCount();
+        for (size_t i = 0; i < s_refills.size();)
+        {
+            Refill& r = s_refills[i];
+            DWORD waited = now - r.queued;
+            if (waited < REFILL_DELAY_MS)
+            {
+                ++i;
+                continue;
+            }
+            Building* b = r.building.isValid() ? r.building.getBuilding() : NULL;
+            if (!b)
+                ponlog::event(LogLine("import_refill_gone").i("ms", static_cast<long>(waited)));
+            else if (!residentBuilding(b))
+                ponlog::event(describe("import_refill_skipped", b).s("why", "not resident"));
+            else if (anyoneHomed(b))
+                ponlog::event(describe("import_refill_skipped", b).s("why", "residents"));
+            else
+                refill(b);
+            s_refills.erase(s_refills.begin() + i);
+        }
+    }
+}
+
 namespace
 {
     // ---- after a load
@@ -1140,6 +1470,8 @@ namespace
             s_ours.push_back(h);
         // furniture loaded before the house got its owner back
         claimFurniture(b, owner, "load");
+        if (s_imported)
+            queueRefill(b);
     }
 
     Building* sehFurnitureParent(Building* piece)
@@ -1685,27 +2017,7 @@ namespace merchant
         ponlog::event(describe("add_setup", b).b("disowned", disowned).b("setup_ok", setup)
             .b("designate_ok", designated));
 
-        setForced(b, squad, counts);
-        // housemates: their slots follow the composition slots; set for the
-        // populate call only (it spawns them) and restored
-        std::vector<SlotRef> refs;
-        slotRefs(squad, refs);
-        std::vector<std::pair<size_t, TripleInt> > matesSaved;
-        Ogre::vector<GameDataReference>::type* mates = NULL;
-        if (squad->getReferenceListIfExists("housemates"))
-            mates = squad->_getReferenceList_nonConst("housemates");
-        for (size_t k = 0; mates && k < mates->size(); ++k)
-        {
-            size_t slot = refs.size() + k;
-            if (slot >= counts.size() || counts[slot] < 0)
-                continue;
-            matesSaved.push_back(std::make_pair(k, (*mates)[k].values));
-            (*mates)[k].values.value[0] = counts[slot];
-            (*mates)[k].values.value[1] = 0;
-        }
-        bool populated = sehPopulate(b);
-        for (size_t k = 0; k < matesSaved.size(); ++k)
-            (*mates)[matesSaved[k].first].values = matesSaved[k].second;
+        bool populated = populateCounted(b, squad, counts);
         // populating may set its own (from the squad); the choice wins
         sehDesignate(b, role, isPublic);
         sehNotify(b);
@@ -1825,10 +2137,6 @@ namespace merchant
         return destroyed;
     }
 
-    struct GroupCounts
-    {
-        int found, groupsDestroyed, itemsDestroyed, kept;
-    };
     GroupCounts destroyInteriorGroups(Building* b);  // below
 
     void evict(Building* b)
@@ -2048,8 +2356,26 @@ namespace merchant
         return f && f->isPlayer ? f : NULL;
     }
 
+    void rememberCarried(float x, float y, float z, const std::vector<CarriedSquad>& squads)
+    {
+        Carried c;
+        c.pos = Ogre::Vector3(x, y, z);
+        c.squads = squads;
+        s_carried.push_back(c);
+    }
+
+    void setImported(bool imported)
+    {
+        if (imported != s_imported)
+            ponlog::always(LogLine("imported").b("on", imported));
+        s_imported = imported;
+        s_refills.clear();
+        s_carried.clear();
+    }
+
     void frame()
     {
+        refillImported();
         DWORD now = GetTickCount();
         for (size_t i = 0; i < s_watches.size();)
         {
@@ -2115,6 +2441,18 @@ namespace merchant
             r.homeTownIsTown = home != NULL && home == b->getTown();
         }
         r.furniture = furnitureCount(b, BF_ANY);
+        {
+            lektor<Building*> all;
+            b->findAllFurnitureWithFunction(all, BF_ANY);
+            for (uint32_t i = 0; i < all.size(); ++i)
+            {
+                if (!all[i] || all[i]->getFaction() == b->getFaction())
+                    continue;
+                ++r.furnitureForeign;
+                if (all[i]->isThePlayer())
+                    ++r.furniturePlayer;
+            }
+        }
         r.shopCounters = furnitureCount(b, BF_SHOP);
         RootObject* found[512];
         int size = -1;

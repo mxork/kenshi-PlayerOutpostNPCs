@@ -29,8 +29,8 @@ blame.
 
 ## How to use
 
-Select a building in one of your outposts and click the **Add resident** button
-in the lower left of the screen. It opens a picker:
+Select a building in one of your outposts and click **Add resident** in its
+info panel (lower left of the screen). It opens a picker:
 
 - **Faction.** Any real faction with someone to offer. Tick boxes show or hide
   allied, neutral and hostile factions. Yes, hostile factions will attack you.
@@ -42,7 +42,9 @@ in the lower left of the screen. It opens a picker:
   defaulting to the squad's own. The number is how many of that faction's towns
   use that squad with that interior, so you can pick an appropriate one. Choose
   **NONE** to keep the furniture that's already built, but make sure the
-  building has what the squad needs (like, a shopcounter for a merchant).
+  building has what the squad needs. A shopkeeper or barman needs a shop
+  counter **and** a shopkeeper node ("Node Shopkeeper") to stand at; without
+  the node they stand around outside, idle. The presets include one.
 - **AI package.** What the squad does. **Squad default** keeps the squad's
   own packages; anything else replaces them with that one package. The list
   leaves out placeholder names, packages meant only to be inherited, and
@@ -55,14 +57,14 @@ Press **Add**. The building is handed to that faction, furnished from the
 preset, and the squad moves in. Shopkeepers trade, using the preset's shop
 counters.
 
-To undo it, select the building and press **Evict**. The residents and their
+To undo it, select the building and click **Evict** in its panel. The residents and their
 housemates leave, the building is yours again, and a preset's furniture and
 the shop's own stock and items go with them. Your own furniture stays.
 
 ### Changing a resident's AI
 
-Turn on **Show resident AI button** in the settings. A **Resident AI** button
-then appears under Evict. It opens a window with the same AI package list,
+Turn on **Show resident AI button** in the settings. A **Resident AI** line
+then appears under Evict in the building's panel. It opens a window with the same AI package list,
 showing what the chosen package does: its goals for the squad leader, the
 squad, the second squad and slaves, with the hours they run and their
 priority, including goals inherited from other packages. Press **Apply** to
@@ -94,6 +96,13 @@ Some other details:
 - **Squad faction** Some squads belong to a faction of their
   own: "farm shop UC" is Free Traders' even in an Empire Peasants town, so it
   comes out as Free Traders whichever faction you picked it under.
+
+### Importing a save
+
+When importing, NPC buildings in your town will be preserved if **Buildings**
+is selected. The interior preset, squad type, squad size, and AI package will
+be the same, but the characters and furniture will be recreated from their
+templates, the same as in NPC towns.
 
 ## Settings
 

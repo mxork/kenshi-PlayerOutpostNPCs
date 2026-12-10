@@ -7,4 +7,4 @@
 #define PON_TRACE 0
 #endif
 
-#define PON_VERSION "0.5"
+#define PON_VERSION "0.6"
