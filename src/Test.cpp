@@ -155,7 +155,8 @@ namespace
             .i("resident_count", p.residentCount).s("layout", p.layout)
             .i("furniture", p.furniture).i("shop_counters", p.shopCounters)
             .i("item_groups", p.itemGroups).i("designation", p.designation)
-            .s("replacement_ai", p.replacementAI).s("current_ai", p.currentPackage);
+            .s("replacement_ai", p.replacementAI).s("current_ai", p.currentPackage)
+            .b("home_town_set", p.homeTownSet).b("home_town_is_town", p.homeTownIsTown);
         return line;
     }
 
@@ -211,6 +212,8 @@ namespace
 
     // wait until b's residents are loaded; false (and a failed check) on timeout
     enum Wait { WAITING, READY, TIMED_OUT };
+    const DWORD HOME_TOWN_TIMEOUT_MS = 10000;
+
     Wait waitResidents(Case& c, const char* fixtureName)
     {
         Building* b = fixture(fixtureName);
@@ -305,12 +308,33 @@ namespace
         }
         merchant::Probe cc = merchant::probe(fixture("C"));
         merchant::Probe d = merchant::probe(fixture("D"));
+        // the game sets the home town (through the hook) a little after the
+        // squads load
+        if ((!cc.homeTownIsTown || !d.homeTownIsTown) && inStep(c) < HOME_TOWN_TIMEOUT_MS)
+            return false;
         check(c, "C_offer_evict", cc.offerEvict, describe("test_detail", "C", fixture("C")));
         check(c, "D_offer_evict", d.offerEvict, describe("test_detail", "D", fixture("D")));
         check(c, "D_offer_ai", d.offerAiEdit, describe("test_detail", "D", fixture("D")));
         check(c, "D_running_shop24", d.currentPackage == SHOP_24HR,
             describe("test_detail", "D", fixture("D")));
+        // saved without a home town (before the hook): given the outpost
+        check(c, "C_home_town", cc.homeTownIsTown, describe("test_detail", "C", fixture("C")));
+        check(c, "D_home_town", d.homeTownIsTown, describe("test_detail", "D", fixture("D")));
         return true;
+    }
+
+    // the game's unload check keeps the resident squad (it destroys a
+    // non-player squad with no home town and freshly made characters)
+    void checkKeptOnUnload(Case& c, const char* fixtureName)
+    {
+        Building* b = fixture(fixtureName);
+        Platoon* p = b ? ai::residentSquad(b) : NULL;
+        bool was = false;
+        bool kept = p && squads::keptOnUnload(p, &was);
+        LogLine d = describe("test_detail", fixtureName, b);
+        d.b("was_persistent", was).b("kept", kept);
+        check(c, "persistent", was, d);
+        check(c, "kept_on_unload", kept, d);
     }
 
     // 3. D: back to the squad default, then Shop-24hr again
@@ -395,6 +419,8 @@ namespace
             check(c, "template", p.residentsTemplate == squad, d);
             check(c, "layout", p.layout == preset, d);
             check(c, "offer_evict", p.offerEvict, d);
+            check(c, "home_town", p.homeTownIsTown, d);
+            checkKeptOnUnload(c, fixtureName);
             if (*aiPackage)
                 check(c, "ai_package", p.replacementAI == aiPackage, d);
             if (*preset)

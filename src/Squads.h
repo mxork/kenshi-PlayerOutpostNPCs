@@ -11,6 +11,7 @@ class Character;
 class Faction;
 class Ownerships;
 class Platoon;
+class TownBase;
 class hand;
 
 namespace squads
@@ -33,6 +34,31 @@ namespace squads
     // Faction::destroyPlatoon; false on a fault
     bool destroyPlatoon(Faction* f, Platoon* p);
     bool isActive(Platoon* p);
+
+    // ---- home towns. The game refuses a player town as the home town of a
+    // non-player squad (Ownerships::setHomeTown 0x7ebd30); a resident squad
+    // without one is destroyed when it unloads (reCheckPersistenceOnUnload).
+    // The hook lets residents of a resident building in a player town have
+    // that town (merchant::residentHomeTownFaction). Residents saved without
+    // one get it through the same hook when the game makes them live
+    // (createRandomSquad 0x583917, processSysMessages 0x7b5e65).
+    // Also forced: while an AllowHomeTown for the town is alive (a spawn
+    // spawns; squads made live with it as home town, createRandomSquad from
+    // ActivePlatoon::setupCheck), and the saved home town at load
+    // (Ownerships::load), which only this hook can have given.
+    void installHomeTown();
+    struct AllowHomeTown
+    {
+        explicit AllowHomeTown(TownBase* t);  // ignored unless a player town
+        ~AllowHomeTown();
+    private:
+        TownBase* previous;
+    };
+    TownBase* homeTown(Platoon* p);
+    // runs the game's unload persistence check (Platoon vtable +0xE8,
+    // Platoon::reCheckPersistenceOnUnload 0x9a6860) on an active squad and
+    // reports whether it stayed persistent; puts the flag back if it did not
+    bool keptOnUnload(Platoon* p, bool* wasPersistent);
     // adds or removes an object from what the owner owns; false on a fault
     bool own(Ownerships* owner, const hand& what, bool add);
 

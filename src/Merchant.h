@@ -6,9 +6,18 @@
 #include <vector>
 
 class Building;
+class Faction;
+class TownBase;
 
 namespace merchant
 {
+    // The home-town hook (Squads.cpp): t's faction when a non-player squad
+    // homed in this building may have t, a player town, as its home town
+    // (the building is in t and has residents); NULL otherwise.
+    Faction* residentHomeTownFaction(Building* home, TownBase* t);
+    // t's faction if it is the player's, else NULL
+    Faction* playerTownFaction(TownBase* t);
+
     // what the buttons offer for this building
     bool offerAdd(Building* b);
     bool offerEvict(Building* b);
@@ -94,11 +103,14 @@ namespace merchant
         bool playerOwned, gate, residentBuilding, inPlayerTown;
         bool offerAdd, offerEvict, offerAiEdit;
         bool residents, residentsActive;
+        bool homeTownIsTown;   // the resident squad's home town is the building's town
+        bool homeTownSet;      // the resident squad has a home town
         int residentCount, furniture, shopCounters, itemGroups, designation;
         // VC++ 2010 leaves these unset for Probe() (non-POD struct)
         Probe() : valid(false), playerOwned(false), gate(false), residentBuilding(false),
             inPlayerTown(false), offerAdd(false), offerEvict(false), offerAiEdit(false),
-            residents(false), residentsActive(false), residentCount(0), furniture(0),
+            residents(false), residentsActive(false), homeTownIsTown(false),
+            homeTownSet(false), residentCount(0), furniture(0),
             shopCounters(0), itemGroups(0), designation(0) {}
     };
     Probe probe(Building* b);

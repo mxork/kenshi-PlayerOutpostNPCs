@@ -39,6 +39,7 @@
 #include <core/Functions.h>
 
 #include <windows.h>
+#include <intrin.h>
 
 #include <algorithm>
 #include <cctype>
@@ -890,6 +891,8 @@ namespace
         int, Building*, GameData*, RootObjectContainer*, AreaBiomeGroup*, Platoon*, bool,
         const hand&, TownBase*, float, SquadType, bool);
     CreateRandomSquad createRandomSquad_orig;
+    // return address of setupCheck's createRandomSquad call
+    const uintptr_t RVA_SETUPCHECK_CREATE = 0x4ff66c;
 
     Platoon* createRandomSquad_hook(RootObjectFactory* self, Faction* faction,
         Ogre::Vector3 position, TownBase* homeTown, int maxnum, Building* home, GameData* squad,
@@ -897,6 +900,11 @@ namespace
         const hand& target, TownBase* targetTown, float sizeMultiplier, SquadType type,
         bool refresh)
     {
+        // a squad made live (ActivePlatoon::setupCheck 0x4ff040) keeps its
+        // home town: a player town there was given by the home-town hook
+        uintptr_t rva = reinterpret_cast<uintptr_t>(_ReturnAddress())
+            - reinterpret_cast<uintptr_t>(GetModuleHandleA(NULL));
+        squads::AllowHomeTown allow(rva == RVA_SETUPCHECK_CREATE ? homeTown : NULL);
         const Forced* forced = forcedFor(home, squad);
         if (!forced)
         {
@@ -2024,6 +2032,20 @@ namespace merchant
         installHook("RootObjectFactory::createRandomSquad",
             &RootObjectFactory::createRandomSquad, createRandomSquad_hook,
             &createRandomSquad_orig);
+        squads::installHomeTown();
+    }
+
+    Faction* residentHomeTownFaction(Building* home, TownBase* t)
+    {
+        if (!home || !t || home->getTown() != t || !home->residentSquadTemplate)
+            return NULL;
+        return playerTownFaction(t);
+    }
+
+    Faction* playerTownFaction(TownBase* t)
+    {
+        Faction* f = t ? t->getFaction() : NULL;
+        return f && f->isPlayer ? f : NULL;
     }
 
     void frame()
@@ -2088,6 +2110,9 @@ namespace merchant
             r.residentCount = info.active ? info.size : 0;
             r.replacementAI = squads::replacementAI(p);
             r.currentPackage = squads::currentPackage(p);
+            TownBase* home = squads::homeTown(p);
+            r.homeTownSet = home != NULL;
+            r.homeTownIsTown = home != NULL && home == b->getTown();
         }
         r.furniture = furnitureCount(b, BF_ANY);
         r.shopCounters = furnitureCount(b, BF_SHOP);

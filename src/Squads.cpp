@@ -1,8 +1,14 @@
 #include "Squads.h"
 
+#include "Hook.h"
+#include "Log.h"
+#include "Merchant.h"
+
 #include <kenshi/Character.h>
 #include <kenshi/Faction.h>
 #include <kenshi/GameData.h>
+#include <intrin.h>
+#include <cstdio>
 #include <kenshi/Platoon.h>
 #include <kenshi/util/hand.h>
 #include <kenshi/util/lektor.h>
@@ -246,5 +252,160 @@ namespace squads
         char* bb = p ? sehBlackboard(p) : NULL;
         GameData* tpl = bb ? sehTemplate(p, bb) : NULL;
         return tpl && sehReset(bb, tpl, &activate);
+    }
+}
+
+// ---- home towns
+
+namespace
+{
+    typedef void (*SetHomeTown)(Ownerships*, TownBase*, SquadType);
+    SetHomeTown setHomeTown_orig = NULL;
+
+    // a player town allowed as a non-player squad's home town for now
+    // (squads::AllowHomeTown): a spawn for the town or a squad made live
+    TownBase* s_allowed = NULL;
+
+    // return address in Ownerships::load 0x623bb0 of its setHomeTown call
+    // (the saved "hometown"): a player town there was given by this hook
+    const uintptr_t RVA_LOAD_SET_HOME_TOWN = 0x623cf9;
+
+    // why a call is forced (for the log)
+    enum Why { NOT_FORCED, RESIDENT, ALLOWED, LOADED };
+
+    // the town's faction if this call is one to force (see Squads.h)
+    Faction* sehForceAs(Ownerships* self, TownBase* t, uintptr_t callerRva, Why* why)
+    {
+        __try
+        {
+            Faction* mine = self->faction;
+            if (!t || !mine || mine->isPlayer)
+                return NULL;
+            if (t == s_allowed || callerRva == RVA_LOAD_SET_HOME_TOWN)
+            {
+                *why = t == s_allowed ? ALLOWED : LOADED;
+                return merchant::playerTownFaction(t);
+            }
+            const hand& h = self->_homeBuilding;
+            Building* b = h.isValid() ? h.getBuilding() : NULL;
+            *why = RESIDENT;
+            return b ? merchant::residentHomeTownFaction(b, t) : NULL;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return NULL; }
+    }
+
+    // setHomeTown with the squad's faction shown as the town's for the
+    // call: its only use there is the player / non-player check
+    bool sehSetAs(Ownerships* self, TownBase* t, SquadType st, Faction* as)
+    {
+        Faction* mine = self->faction;
+        __try
+        {
+            self->faction = as;
+            setHomeTown_orig(self, t, st);
+            self->faction = mine;
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            self->faction = mine;
+            return false;
+        }
+    }
+
+    bool sehPlatoonId(Ownerships* self, char* out, size_t size)
+    {
+        __try
+        {
+            Platoon* p = self->me;
+            if (!p)
+                return false;
+            const char* id = p->stringID.c_str();
+            size_t n = std::strlen(id);
+            if (n >= size)
+                n = size - 1;
+            std::memcpy(out, id, n);
+            out[n] = 0;
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    void setHomeTown_hook(Ownerships* self, TownBase* t, SquadType st)
+    {
+        uintptr_t rva = reinterpret_cast<uintptr_t>(_ReturnAddress())
+            - reinterpret_cast<uintptr_t>(GetModuleHandleA(NULL));
+        Why why = NOT_FORCED;
+        Faction* as = self ? sehForceAs(self, t, rva, &why) : NULL;
+        if (!as)
+        {
+            setHomeTown_orig(self, t, st);
+            return;
+        }
+        bool ok = sehSetAs(self, t, st, as);
+        char id[128] = { 0 };
+        sehPlatoonId(self, id, sizeof(id));
+        char caller[32];
+        std::sprintf(caller, "0x%llx", static_cast<unsigned long long>(rva));
+        static const char* WHY[] = { "", "resident", "allowed", "loaded" };
+        ponlog::event(LogLine("home_town_forced").s("platoon", id).i("squad_type", st)
+            .s("why", WHY[why]).s("caller_rva", caller).b("ok", ok).b("set", ok && self->_homeTown == t));
+    }
+
+    TownBase* sehHomeTown(Platoon* p)
+    {
+        __try { return p->ownerships._homeTown; }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return NULL; }
+    }
+
+    typedef void (*ReCheckPersistence)(Platoon*);
+
+    bool sehReCheck(Platoon* p, bool* was, bool* after)
+    {
+        __try
+        {
+            *was = p->_persistentSquad;
+            void** vtable = *reinterpret_cast<void***>(p);
+            reinterpret_cast<ReCheckPersistence>(vtable[0xE8 / sizeof(void*)])(p);
+            *after = p->_persistentSquad;
+            if (*was && !*after)
+                p->setPersistentSquad(true);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+}
+
+namespace squads
+{
+    void installHomeTown()
+    {
+        installHook("Ownerships::setHomeTown", &Ownerships::setHomeTown, setHomeTown_hook,
+            &setHomeTown_orig);
+    }
+
+    AllowHomeTown::AllowHomeTown(TownBase* t) : previous(s_allowed)
+    {
+        if (t && merchant::playerTownFaction(t))
+            s_allowed = t;
+    }
+
+    AllowHomeTown::~AllowHomeTown()
+    {
+        s_allowed = previous;
+    }
+
+    TownBase* homeTown(Platoon* p)
+    {
+        return p ? sehHomeTown(p) : NULL;
+    }
+
+    bool keptOnUnload(Platoon* p, bool* wasPersistent)
+    {
+        bool was = false, after = false;
+        bool ran = p && sehReCheck(p, &was, &after);
+        if (wasPersistent)
+            *wasPersistent = was;
+        return ran && after;
     }
 }
