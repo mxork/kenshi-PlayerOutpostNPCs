@@ -55,6 +55,7 @@ namespace squads
         TownBase* previous;
     };
     TownBase* homeTown(Platoon* p);
+
     // runs the game's unload persistence check (Platoon vtable +0xE8,
     // Platoon::reCheckPersistenceOnUnload 0x9a6860) on an active squad and
     // reports whether it stayed persistent; puts the flag back if it did not
@@ -79,4 +80,16 @@ namespace squads
     // the template addPackages reads (Blackboard+0x100 if set, else the
     // platoon's own, Platoon+0x108; as createRandomSquad does)
     GameData* aiTemplate(Platoon* p);
+
+    // ---- intruders. Hook on SensoryData::isIntruder_Base 0x851370: false
+    // when the observer's home town is a player town and the character is of
+    // the player's faction or has a player town as home town, so residents
+    // and visitors never call the player's people intruders in the player's
+    // town (with "Open to public" unticked). Trespass in the observer's home
+    // building (isIntruder_Building) still counts.
+    void installIntruder();
+    // for tests: 1 if the hook leaves the observer's verdict on x to the game,
+    // 0 if it suppresses it, -1 on a fault; *original = the game's own
+    // verdict, *hooked = the game's entry point's (through the hook)
+    int intruderCheck(Character* observer, Character* x, bool* original, bool* hooked = NULL);
 }

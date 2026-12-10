@@ -409,3 +409,100 @@ namespace squads
         return ran && after;
     }
 }
+
+// ---- intruders in a player town
+//
+// SensoryData::isIntruder_Base 0x851370 (only caller SensoryData::
+// assessNeutral 0x8587b0, on characters of the player's faction): true when
+// X stands in the observer's home town (observer = SensoryData+0x148), the
+// town is not "Open to public" (Town vt+0x298), X is not a slave; the
+// observer then calls out an intruder and remembers X (no crime). Since 0.6
+// residents and visitors have the player town as home town, so unticking
+// "Open to public" would turn them on the player's own characters. The hook
+// returns false when the observer's home town is a player town and X is of
+// the player's faction or has a player town as home town. The building
+// check (isIntruder_Building, trespass in the home building) is untouched.
+
+namespace
+{
+    const uintptr_t RVA_IS_INTRUDER_BASE = 0x851370;
+    typedef bool (*IsIntruderBase)(void* sensory, Character* x);
+    IsIntruderBase isIntruderBase_orig = NULL;
+
+    // Character::getOwnerships 0x794b00 for a non-player character:
+    // platoon (Character+0x658) -> Platoon (+0x78) -> ownerships
+    TownBase* homeTownOf(Character* c)
+    {
+        ActivePlatoon* a = c ? c->platoon : NULL;
+        Platoon* p = a ? a->me : NULL;
+        return p ? p->ownerships._homeTown : NULL;
+    }
+
+    bool sehExempt(void* sensory, Character* x, bool* exempt)
+    {
+        __try
+        {
+            *exempt = false;
+            Character* observer = *reinterpret_cast<Character**>(
+                static_cast<char*>(sensory) + 0x148);
+            TownBase* home = homeTownOf(observer);
+            if (!home || !merchant::playerTownFaction(home) || !x)
+                return true;
+            Faction* f = x->getFaction();
+            *exempt = (f && f->isPlayer) || merchant::playerTownFaction(homeTownOf(x)) != NULL;
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    bool sehIntruderOriginal(void* sensory, Character* x)
+    {
+        __try { return isIntruderBase_orig && isIntruderBase_orig(sensory, x); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    bool sehIntruderEntry(void* sensory, Character* x)
+    {
+        __try
+        {
+            return reinterpret_cast<IsIntruderBase>(reinterpret_cast<char*>(
+                GetModuleHandleA(NULL)) + RVA_IS_INTRUDER_BASE)(sensory, x);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    bool isIntruderBase_hook(void* sensory, Character* x)
+    {
+        bool exempt = false;
+        if (sensory && sehExempt(sensory, x, &exempt) && exempt)
+            return false;
+        return isIntruderBase_orig(sensory, x);
+    }
+}
+
+namespace squads
+{
+    void installIntruder()
+    {
+        void* target = reinterpret_cast<char*>(GetModuleHandleA(NULL)) + RVA_IS_INTRUDER_BASE;
+        bool ok = KenshiLib::SUCCESS == KenshiLib::AddHook(target, isIntruderBase_hook,
+            &isIntruderBase_orig);
+        ponlog::always(LogLine("hook").s("name", "SensoryData::isIntruder_Base").b("ok", ok));
+    }
+
+    int intruderCheck(Character* observer, Character* x, bool* original, bool* hooked)
+    {
+        // a SensoryData as far as isIntruder_Base reads it: the observer at +0x148
+        void* fake[0x150 / sizeof(void*)] = { 0 };
+        fake[0x148 / sizeof(void*)] = observer;
+        bool exempt = false;
+        if (!sehExempt(fake, x, &exempt))
+            return -1;
+        if (original)
+            *original = sehIntruderOriginal(fake, x);
+        // the game's entry point, which runs through the hook
+        if (hooked)
+            *hooked = sehIntruderEntry(fake, x);
+        return exempt ? 0 : 1;
+    }
+}

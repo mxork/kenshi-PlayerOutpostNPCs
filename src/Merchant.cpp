@@ -2341,6 +2341,7 @@ namespace merchant
             &RootObjectFactory::createRandomSquad, createRandomSquad_hook,
             &createRandomSquad_orig);
         squads::installHomeTown();
+        squads::installIntruder();
     }
 
     Faction* residentHomeTownFaction(Building* home, TownBase* t)

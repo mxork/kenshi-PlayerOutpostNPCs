@@ -26,7 +26,7 @@ for a in "$@"; do
     esac
 done
 
-REF=test/testpon1.ini
+REF=${REF:-test/testpon1.ini}
 STEAM=$HOME/.local/share/Steam
 KENSHI=${KENSHI:-$STEAM/steamapps/common/Kenshi}
 MODDIR=$KENSHI/mods/PlayerOutpostNPCs

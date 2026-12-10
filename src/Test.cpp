@@ -12,7 +12,11 @@
 #include "Squads.h"
 
 #include <kenshi/Building/Building.h>
+#include <kenshi/Character.h>
 #include <kenshi/GameWorld.h>
+#include <kenshi/PlayerInterface.h>
+#include <kenshi/Town.h>
+#include <kenshi/Faction.h>
 #include <kenshi/Globals.h>
 #include <kenshi/SaveManager.h>
 #include <kenshi/gui/TitleScreen.h>
@@ -371,6 +375,167 @@ namespace
         }
     }
 
+    // 3b. residents never call the player's characters intruders in the
+    // player town, even with "Open to public" unticked (Town::openToPublic,
+    // Town+0x380, read by Town::isPublic); the game's own check would
+    bool sehSetPublic(TownBase* t, bool open, bool* was)
+    {
+        __try
+        {
+            bool* flag = reinterpret_cast<bool*>(reinterpret_cast<char*>(t) + 0x380);
+            *was = *flag;
+            *flag = open;
+            return t->isPublic() == open;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    // the town isIntruder_Base takes for X: X vt+0x70 (its
+    // StateBroadcastData) -> currentTownLocation +0x88
+    typedef char* (*StateOf)(Character*);
+    TownBase* sehStateTown(Character* c)
+    {
+        __try
+        {
+            void** vt = *reinterpret_cast<void***>(c);
+            char* state = reinterpret_cast<StateOf>(vt[0x70 / sizeof(void*)])(c);
+            return state ? *reinterpret_cast<TownBase**>(state + 0x88) : NULL;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return NULL; }
+    }
+
+    Character* playerCharacterIn(TownBase* t)
+    {
+        if (!ou || !ou->player)
+            return NULL;
+        const lektor<Character*>& all = ou->player->playerCharacters;
+        for (uint32_t i = 0; i < all.size(); ++i)
+        {
+            Character* ch = all[i];
+            if (!ch)
+                continue;
+            TownBase* at = sehStateTown(ch);
+            if (at != t)
+                ponlog::event(LogLine("test_player_character").s("name", ch->getName())
+                .s("town", at ? at->getName() : std::string())
+                .f("from_town", ch->getPosition().distance(t->getPosition())));
+            if (at == t)
+                return ch;
+        }
+        return NULL;
+    }
+
+    // isIntruder_Base's other conditions on X, for the log
+    typedef int (*IntOf)(Character*);
+    void sehIntruderConditions(Character* x, LogLine& line)
+    {
+        __try
+        {
+            char* base = reinterpret_cast<char*>(GetModuleHandleA(NULL));
+            void** vt = *reinterpret_cast<void***>(x);
+            char* raw = reinterpret_cast<char*>(x);
+            line.b("grace_set", *reinterpret_cast<void**>(raw + 0x138) != NULL)
+                .i("inside_walls", reinterpret_cast<IntOf>(vt[0x118 / sizeof(void*)])(x))
+                .i("slave", reinterpret_cast<IntOf>(base + 0x5c8010)(x))
+                .i("in_something", *reinterpret_cast<int*>(raw + 0x2f8));
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { line.b("conditions_fault", true); }
+    }
+
+    bool caseIntruder(Case& c)
+    {
+        Platoon* pc = fixture("C") ? ai::residentSquad(fixture("C")) : NULL;
+        Platoon* pd = fixture("D") ? ai::residentSquad(fixture("D")) : NULL;
+        Character* observer = pc ? squads::leader(pc) : NULL;
+        Character* other = pd ? squads::leader(pd) : NULL;
+        TownBase* town = pc ? squads::homeTown(pc) : NULL;
+        Character* mine = town ? playerCharacterIn(town) : NULL;
+        LogLine d("test_detail");
+        d.s("case", c.name).b("observer", observer != NULL).b("other", other != NULL)
+            .s("town", town ? town->getName() : std::string())
+            .s("player_character", mine ? mine->getName() : std::string());
+        // the game updates where characters are a little after load
+        if (observer && town && !mine && inStep(c) < 20000)
+            return false;
+        check(c, "observer_home_town", observer && town && merchant::playerTownFaction(town), d);
+        check(c, "player_character_in_town", mine != NULL, d);
+        if (!observer || !town || !mine)
+            return true;
+        bool was = true;
+        bool closed = sehSetPublic(town, false, &was);
+        check(c, "town_closed", closed, d);
+        bool originalMine = false, originalOther = false;  // logged only
+        int verdictMine = squads::intruderCheck(observer, mine, &originalMine);
+        int verdictOther = other ? squads::intruderCheck(observer, other, &originalOther) : -2;
+        bool restored = false;
+        sehSetPublic(town, was, &restored);
+        d.b("was_public", was).i("verdict_player", verdictMine).b("game_player", originalMine)
+            .i("verdict_resident", verdictOther).b("game_resident", originalOther);
+        LogLine cond("test_intruder_conditions");
+        sehIntruderConditions(mine, cond);
+        ponlog::always(cond);
+        ponlog::always(LogLine("test_intruder").s("town", town->getName())
+            .s("observer", observer->getName()).s("player_character", mine->getName())
+            .b("was_public", was).i("verdict_player", verdictMine).b("game_player", originalMine)
+            .i("verdict_resident", verdictOther).b("game_resident", originalOther));
+        // the game's own check also needs X inside the town's walls
+        // (Character vt+0x118 amInsideTownWalls); testpon1's outpost has
+        // none, so its verdict is only logged. The hook's decision:
+        check(c, "suppressed_player", verdictMine == 0, d);
+        check(c, "suppressed_resident", verdictOther == 0, d);
+        check(c, "public_restored", town->isPublic() == was, d);
+        return true;
+    }
+
+    // testpon2intruder (testpon1 with walls, gate E with Holy Gate Guards,
+    // the town closed): the game's own check calls the player's character an
+    // intruder for some gate guard, and the game's entry point (through the
+    // hook) says no for every one
+    bool caseIntruderWalled(Case& c)
+    {
+        Wait w = waitResidents(c, "E");
+        if (w == WAITING)
+            return false;
+        Platoon* pe = fixture("E") ? ai::residentSquad(fixture("E")) : NULL;
+        TownBase* town = pe ? squads::homeTown(pe) : NULL;
+        Character* mine = town ? playerCharacterIn(town) : NULL;
+        if (w == READY && town && !mine && inStep(c) < 20000)
+            return false;
+        std::vector<Character*> guards;
+        if (pe)
+            squads::characters(pe, guards);
+        LogLine d("test_detail");
+        d.s("case", c.name).i("guards", static_cast<long>(guards.size()))
+            .s("town", town ? town->getName() : std::string())
+            .b("town_public", town && town->isPublic())
+            .s("player_character", mine ? mine->getName() : std::string());
+        check(c, "E_home_town", town && merchant::playerTownFaction(town), d);
+        check(c, "town_closed", town && !town->isPublic(), d);
+        check(c, "player_character_in_town", mine != NULL, d);
+        if (!mine)
+            return true;
+        int gameSays = 0, entrySays = 0, notExempt = 0;
+        for (size_t i = 0; i < guards.size(); ++i)
+        {
+            bool original = false, hooked = true;
+            int verdict = squads::intruderCheck(guards[i], mine, &original, &hooked);
+            ponlog::always(LogLine("test_intruder").s("observer", guards[i]->getName())
+                .s("player_character", mine->getName()).i("verdict", verdict)
+                .b("game", original).b("entry", hooked));
+            if (original)
+                ++gameSays;
+            if (hooked)
+                ++entrySays;
+            if (verdict != 0)
+                ++notExempt;
+        }
+        d.i("game_says", gameSays).i("entry_says", entrySays).i("not_exempt", notExempt);
+        check(c, "game_says_intruder", gameSays > 0, d);
+        check(c, "entry_says_no", entrySays == 0, d);
+        check(c, "all_exempt", !guards.empty() && notExempt == 0, d);
+        return true;
+    }
+
     // 4. evict C from a distance: its visited interior's saved items go too
     bool caseEvictC(Case& c)
     {
@@ -532,6 +697,8 @@ namespace
         { "fixtures", caseFixtures, 0, 0, 0 },
         { "residents_load", caseResidentsLoad, 0, 0, 0 },
         { "ai_D", caseAiD, 0, 0, 0 },
+        { "intruder", caseIntruder, 0, 0, 0 },
+        { "intruder_walled", caseIntruderWalled, 0, 0, 0 },
         { "evict_C_far", caseEvictC, 0, 0, 0 },
         { "add_A_preset", caseAddA, 0, 0, 0 },
         { "add_B_none", caseAddBNone, 0, 0, 0 },
@@ -548,6 +715,9 @@ namespace
         // the import case needs an imported world, the others a loaded one
         if (std::string(name) == "import")
             return ini("import") == "1";
+        // needs testpon2intruder (REF=test/testpon2intruder.ini): only when named
+        if (std::string(name) == "intruder_walled")
+            return list.find(",intruder_walled,") != std::string::npos;
         if (ini("import") == "1")
             return list.find(std::string(",") + name + ",") != std::string::npos;
         return list == ",all," || list.find(std::string(",") + name + ",") != std::string::npos;
