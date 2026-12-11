@@ -10,6 +10,7 @@
 #include "Merchant.h"
 #include "Settings.h"
 #include "Squads.h"
+#include "Work.h"
 
 #include <kenshi/Building/Building.h>
 #include <kenshi/Character.h>
@@ -693,12 +694,144 @@ namespace
         return true;
     }
 
+
+    // testpon3workbuildings (a Holy farm village barracks squad, 'working
+    // mines and farms', resident in H; player machines outdoors: well W,
+    // stone mine M, ore drill O, vegetable farms F1 F2): for each resident
+    // the game's own work search finds no player machine and ours
+    // finds one of the player's outdoor machines (the game's may find a
+    // machine of a neighbouring town when the resident stands in no town); the '-pretend'
+    // goal's finder still never finds a player machine
+    bool caseWorkMachines(Case& c)
+    {
+        Wait w = waitResidents(c, "H");
+        if (w == WAITING)
+            return false;
+        // every squad homed at H (the building's residentSquad hand may name
+        // a squad with no characters)
+        Building* h = fixture("H");
+        std::vector<Platoon*> homed;
+        if (h && h->getFaction())
+            squads::homedAt(h->getFaction(), h, homed);
+        std::vector<Character*> members;
+        for (size_t i = 0; i < homed.size(); ++i)
+        {
+            std::vector<Character*> some;
+            squads::characters(homed[i], some);
+            squads::Info info = squads::info(homed[i]);
+            ponlog::always(LogLine("test_homed").i("index", static_cast<long>(i))
+                .b("active", info.active).i("size", info.size)
+                .i("characters", static_cast<long>(some.size())));
+            members.insert(members.end(), some.begin(), some.end());
+        }
+        if (members.empty() && inStep(c) < 20000)
+            return false;
+        const char* machineNames[] = { "W", "M", "O", "F1", "F2" };
+        std::vector<Building*> machines;
+        for (size_t i = 0; i < sizeof(machineNames) / sizeof(machineNames[0]); ++i)
+        {
+            Building* m = fixture(machineNames[i]);
+            ponlog::always(describe("test_machine", machineNames[i], m));
+            if (m)
+                machines.push_back(m);
+        }
+        int qualified = 0, gameFinds = 0, oursFinds = 0, oursMachine = 0, oursBad = 0;
+        int pretendPlayer = 0, pretendFaults = 0;
+        for (size_t i = 0; i < members.size(); ++i)
+        {
+            // the '-pretend' goal keeps the game's rule: never a player machine
+            Building* pf = NULL;
+            if (!work::pretendFind(members[i], &pf))
+                ++pretendFaults;
+            else if (pf && merchant::probe(pf).playerOwned)
+                ++pretendPlayer;
+            ponlog::always(LogLine("test_work_pretend").s("member", members[i]->getName())
+                .s("found", pf ? merchant::probe(pf).name : std::string())
+                .b("player", pf && merchant::probe(pf).playerOwned));
+            {
+                Building* ours = NULL;
+                Building* original = NULL;
+                bool q = work::findCheck(members[i], &ours, &original);
+                merchant::Probe po = merchant::probe(ours);
+                TownBase* cur = NULL;
+                TownBase* home = NULL;
+                work::towns(members[i], &cur, &home);
+                ponlog::always(LogLine("test_work").s("member", members[i]->getName())
+                    .s("current_town", cur ? cur->getName() : std::string())
+                    .s("home_town", home ? home->getName() : std::string())
+                    .b("current_is_home", cur && cur == home)
+                    .b("qualifies", q)
+                    .s("game", original ? merchant::probe(original).name : std::string())
+                    .s("game_faction", original ? merchant::probe(original).faction : std::string())
+                    .b("game_player_town", original && merchant::probe(original).inPlayerTown)
+                    .s("ours", po.valid ? po.name : std::string())
+                    .b("ours_player", po.playerOwned));
+                if (!q)
+                    continue;
+                ++qualified;
+                // the game's own search may find a building of another
+                // town (around a resident standing in no town), never one
+                // of the player's
+                if (original && merchant::probe(original).playerOwned)
+                    ++gameFinds;
+                if (ours)
+                {
+                    ++oursFinds;
+                    bool known = false;
+                    for (size_t k = 0; k < machines.size(); ++k)
+                        known = known || machines[k] == ours;
+                    if (known)
+                        ++oursMachine;
+                    else
+                        ++oursBad;
+                }
+            }
+        }
+        LogLine d("test_detail");
+        d.s("case", c.name).i("members", static_cast<long>(members.size()))
+            .i("machines", static_cast<long>(machines.size())).i("qualified", qualified)
+            .i("game_finds", gameFinds).i("ours_finds", oursFinds)
+            .i("ours_machine", oursMachine).i("ours_other", oursBad)
+            .i("pretend_player", pretendPlayer).i("pretend_faults", pretendFaults);
+        check(c, "machines_found", machines.size() >= 3, d);
+        check(c, "residents_qualify", !members.empty() && qualified == static_cast<int>(members.size()), d);
+        check(c, "game_finds_no_player_machine", gameFinds == 0, d);
+        check(c, "ours_finds_machines", oursFinds > 0 && oursBad == 0, d);
+        check(c, "pretend_no_player_machine", pretendFaults == 0 && pretendPlayer == 0, d);
+        // the setting: through the game's entry point, a player machine
+        // only with "Allow NPCs to work outdoor mines, farms, and wells" on
+        bool was = g_settings.outdoorWork;
+        int onPlayer = 0, offPlayer = 0, entryFaults = 0;
+        for (size_t i = 0; i < members.size(); ++i)
+        {
+            Building* on = NULL;
+            Building* off = NULL;
+            g_settings.outdoorWork = true;
+            bool okOn = work::entryFind(members[i], &on);
+            g_settings.outdoorWork = false;
+            bool okOff = work::entryFind(members[i], &off);
+            if (!okOn || !okOff)
+                ++entryFaults;
+            if (on && merchant::probe(on).playerOwned)
+                ++onPlayer;
+            if (off && merchant::probe(off).playerOwned)
+                ++offPlayer;
+        }
+        g_settings.outdoorWork = was;
+        d.i("entry_on_player", onPlayer).i("entry_off_player", offPlayer)
+            .i("entry_faults", entryFaults);
+        check(c, "setting_on_finds_player_machine", entryFaults == 0 && onPlayer > 0, d);
+        check(c, "setting_off_no_player_machine", entryFaults == 0 && offPlayer == 0, d);
+        return true;
+    }
+
     Case s_cases[] = {
         { "fixtures", caseFixtures, 0, 0, 0 },
         { "residents_load", caseResidentsLoad, 0, 0, 0 },
         { "ai_D", caseAiD, 0, 0, 0 },
         { "intruder", caseIntruder, 0, 0, 0 },
         { "intruder_walled", caseIntruderWalled, 0, 0, 0 },
+        { "work_machines", caseWorkMachines, 0, 0, 0 },
         { "evict_C_far", caseEvictC, 0, 0, 0 },
         { "add_A_preset", caseAddA, 0, 0, 0 },
         { "add_B_none", caseAddBNone, 0, 0, 0 },
@@ -718,6 +851,9 @@ namespace
         // needs testpon2intruder (REF=test/testpon2intruder.ini): only when named
         if (std::string(name) == "intruder_walled")
             return list.find(",intruder_walled,") != std::string::npos;
+        // needs testpon3workbuildings: only when named
+        if (std::string(name) == "work_machines")
+            return list.find(",work_machines,") != std::string::npos;
         if (ini("import") == "1")
             return list.find(std::string(",") + name + ",") != std::string::npos;
         return list == ",all," || list.find(std::string(",") + name + ",") != std::string::npos;

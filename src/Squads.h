@@ -55,6 +55,8 @@ namespace squads
         TownBase* previous;
     };
     TownBase* homeTown(Platoon* p);
+    // a character's squad's home town (NULL without a squad); no SEH
+    TownBase* homeTownOf(Character* c);
 
     // runs the game's unload persistence check (Platoon vtable +0xE8,
     // Platoon::reCheckPersistenceOnUnload 0x9a6860) on an active squad and

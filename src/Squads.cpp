@@ -482,6 +482,11 @@ namespace
 
 namespace squads
 {
+    TownBase* homeTownOf(Character* c)
+    {
+        return ::homeTownOf(c);
+    }
+
     void installIntruder()
     {
         void* target = reinterpret_cast<char*>(GetModuleHandleA(NULL)) + RVA_IS_INTRUDER_BASE;

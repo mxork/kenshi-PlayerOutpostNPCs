@@ -11,7 +11,7 @@
 
 // "Shop trade adv" (the vanilla general store, vendor list "trade goods") run
 // by the Traders Guild. Debug logging is off by default.
-Settings g_settings = { true, false, "1174-gamedata.base", "1088-gamedata.base", "", false };
+Settings g_settings = { true, false, false, "1174-gamedata.base", "1088-gamedata.base", "", false };
 
 namespace
 {
@@ -56,6 +56,8 @@ void loadSettings()
             g_settings.showButtons = value != 0;
         else if (key == "showAiButton")
             g_settings.showAiButton = value != 0;
+        else if (key == "outdoorWork")
+            g_settings.outdoorWork = value != 0;
         else if (key == "squad")
             g_settings.squad = text;
         else if (key == "faction")
@@ -72,6 +74,7 @@ void saveSettings()
     std::ofstream file(settingsPath().c_str());
     file << "showButtons=" << (g_settings.showButtons ? 1 : 0) << "\n"
          << "showAiButton=" << (g_settings.showAiButton ? 1 : 0) << "\n"
+         << "outdoorWork=" << (g_settings.outdoorWork ? 1 : 0) << "\n"
          << "squad=" << g_settings.squad << "\n"
          << "faction=" << g_settings.faction << "\n"
          << "preset=" << g_settings.preset << "\n"

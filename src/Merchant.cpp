@@ -18,6 +18,7 @@
 #include "Log.h"
 #include "Settings.h"
 #include "Squads.h"
+#include "Work.h"
 
 #include <kenshi/Building/Building.h>
 #include <kenshi/Character.h>
@@ -2342,6 +2343,7 @@ namespace merchant
             &createRandomSquad_orig);
         squads::installHomeTown();
         squads::installIntruder();
+        work::install();
     }
 
     Faction* residentHomeTownFaction(Building* home, TownBase* t)

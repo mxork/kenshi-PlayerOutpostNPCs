@@ -8,6 +8,7 @@ struct Settings
 {
     bool showButtons;   // the "Add resident" / "Evict" line in a building's panel
     bool showAiButton;  // the "Resident AI" line under Evict (off by default)
+    bool outdoorWork;   // residents work the player town's outdoor mines, farms and wells (off by default)
     // test build: what "Add resident" puts in the building (string IDs)
     std::string squad;
     std::string faction;
