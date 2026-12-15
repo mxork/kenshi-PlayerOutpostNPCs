@@ -9,12 +9,15 @@
 #include <kenshi/GameData.h>
 #include <intrin.h>
 #include <cstdio>
+#include <kenshi/GameWorld.h>
+#include <kenshi/Globals.h>
 #include <kenshi/Platoon.h>
 #include <kenshi/util/hand.h>
 #include <kenshi/util/lektor.h>
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 
@@ -54,6 +57,42 @@ namespace
             return h.isValid() ? h.getBuilding() : NULL;
         }
         __except (EXCEPTION_EXECUTE_HANDLER) { return NULL; }
+    }
+
+    bool sehView(Platoon* p, TownBase** town, bool* building, GameData** tpl, int* type)
+    {
+        __try
+        {
+            *town = p->ownerships._homeTown;
+            *building = p->ownerships._homeBuilding.isValid();
+            *tpl = p->squadTemplate;
+            *type = static_cast<int>(p->squadType);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    void addById(Faction* f, const lektor<Platoon*>& list, const std::vector<std::string>& ids,
+        std::vector<squads::Found>& out)
+    {
+        for (uint32_t i = 0; i < list.size(); ++i)
+        {
+            Platoon* p = list[i];
+            if (p && std::find(ids.begin(), ids.end(), p->stringID) != ids.end())
+            {
+                squads::Found found = { f, p };
+                out.push_back(found);
+            }
+        }
+    }
+
+    bool sehDestroyObject(RootObject* o)
+    {
+        __try
+        {
+            return ou->destroy(o, false, "PlayerOutpostNPCs");
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
 
     void addHomed(const lektor<Platoon*>& list, Building* home, std::vector<Platoon*>& out)
@@ -187,6 +226,36 @@ namespace squads
         }
     }
 
+    // Character::isDead (re/labels.txt 0x620b20; KenshiLib's header says
+    // 0x620e30, another function in this exe): the byte at +0x5bc
+    const uintptr_t RVA_CHARACTER_IS_DEAD = 0x620b20;
+    typedef bool (*IsDeadFn)(const Character*);
+
+    bool sehIsDead(const Character* c)
+    {
+        __try
+        {
+            return gameFunction<IsDeadFn>(RVA_CHARACTER_IS_DEAD)(c);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+
+    // the active squad's characters that are not dead (bodies stay in the
+    // squad, and in getSquadSize, until they are cleared away)
+    int living(Platoon* p)
+    {
+        std::vector<Character*> all;
+        characters(p, all);
+        int n = 0;
+        for (size_t i = 0; i < all.size(); ++i)
+            if (!sehIsDead(all[i]))
+                ++n;
+        return n;
+    }
+
     Character* leader(Platoon* p)
     {
         ActivePlatoon* active = p ? p->getActivePlatoon() : NULL;
@@ -204,6 +273,73 @@ namespace squads
     bool destroyPlatoon(Faction* f, Platoon* p)
     {
         return f && p && sehDestroyPlatoon(f, p);
+    }
+
+    void byIds(const std::vector<std::string>& ids, std::vector<Found>& out)
+    {
+        if (!ou || !ou->factionMgr || ids.empty())
+            return;
+        const lektor<Faction*>* all = ou->factionMgr->getAllFactions();
+        for (uint32_t i = 0; all && i < all->size(); ++i)
+        {
+            Faction* f = (*all)[i];
+            if (!f)
+                continue;
+            addById(f, f->activePlatoons, ids, out);
+            addById(f, f->unloadedPlatoons, ids, out);
+        }
+    }
+
+    bool removeSquad(const Found& found)
+    {
+        if (!found.platoon)
+            return false;
+        std::vector<Character*> chars;
+        characters(found.platoon, chars);
+        if (chars.empty())
+            return destroyPlatoon(found.faction, found.platoon);
+        bool ok = true;
+        for (size_t i = 0; i < chars.size(); ++i)
+            ok = sehDestroyObject(chars[i]) && ok;
+        return ok;
+    }
+
+    VisitorView viewVisitor(Platoon* p)
+    {
+        VisitorView v = { false, NULL, false, NULL, "", "", NULL, -1 };
+        if (!p)
+            return v;
+        v.read = sehView(p, &v.homeTown, &v.homeBuilding, &v.templateData, &v.squadType);
+        if (v.homeBuilding)
+            v.homeObject = sehHome(p);
+        v.platoonId = p->stringID;
+        if (v.templateData)
+            v.templateId = v.templateData->stringID;
+        return v;
+    }
+
+    void withTemplate(const std::string& templateId, std::vector<Found>& out)
+    {
+        if (!ou || !ou->factionMgr)
+            return;
+        const lektor<Faction*>* all = ou->factionMgr->getAllFactions();
+        for (uint32_t i = 0; all && i < all->size(); ++i)
+        {
+            Faction* f = (*all)[i];
+            const lektor<Platoon*>* lists[] = { f ? &f->activePlatoons : NULL,
+                f ? &f->unloadedPlatoons : NULL };
+            for (int l = 0; l < 2; ++l)
+                for (uint32_t j = 0; lists[l] && j < lists[l]->size(); ++j)
+                {
+                    Platoon* p = (*lists[l])[j];
+                    GameData* t = p ? p->squadTemplate : NULL;
+                    if (t && t->stringID == templateId)
+                    {
+                        Found found = { f, p };
+                        out.push_back(found);
+                    }
+                }
+        }
     }
 
     bool isActive(Platoon* p)

@@ -12,6 +12,7 @@
 #   --window: a normal window instead (to watch; leave it alone)
 #   IMPORT=1: start with Kenshi's Import of the save instead of a load; runs
 #   the import case (and any cases named)
+#   env REF=<ini> SAVES=<dir>: another save than test/testpon1.ini's
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -26,7 +27,10 @@ for a in "$@"; do
     esac
 done
 
+# REF: the test's ini (save name, fixtures); SAVES: the folder holding that
+# save (copied into the mod folder each run, never written back)
 REF=${REF:-test/testpon1.ini}
+SAVES=${SAVES:-test/save}
 STEAM=$HOME/.local/share/Steam
 KENSHI=${KENSHI:-$STEAM/steamapps/common/Kenshi}
 MODDIR=$KENSHI/mods/PlayerOutpostNPCs
@@ -52,7 +56,7 @@ running=$(ps -eo comm,args | grep -i kenshi_x64 | grep -v grep || true)
 command -v xdotool >/dev/null || die "xdotool needed (to press Play in the launcher)"
 (( ! HEADLESS )) || command -v gamescope >/dev/null || die "gamescope needed (or --window)"
 SAVE=$(sed -n 's/^save=//p' "$REF")
-[[ -d test/save/$SAVE ]] || die "no reference save test/save/$SAVE"
+[[ -d $SAVES/$SAVE ]] || die "no reference save $SAVES/$SAVE"
 
 if (( BUILD )); then
     ./build.sh
@@ -66,7 +70,7 @@ trap cleanup EXIT
 # a fresh copy of the reference save each run
 rm -rf "$MODDIR/test"
 mkdir -p "$MODDIR/test"
-cp -a "test/save/$SAVE" "$MODDIR/test/"
+cp -a "$SAVES/$SAVE" "$MODDIR/test/"
 { cat "$REF"; echo "cases=$CASES"; echo "quit=1"; [[ -z ${IMPORT:-} ]] || echo "import=1"; } > "$MODDIR/pon_test.ini"
 ls -la "$MODDIR/pon_test.ini" "$MODDIR/test/$SAVE" | head -3
 

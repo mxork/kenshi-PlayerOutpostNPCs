@@ -8,6 +8,7 @@
 class Building;
 class Faction;
 class TownBase;
+class GameData;
 
 namespace merchant
 {
@@ -24,6 +25,18 @@ namespace merchant
     // the Resident AI line: a resident building with its resident squad
     bool offerAiEdit(Building* b);
 
+    // the "Transfer ownership" line: the player's building in a player town
+    bool offerTransfer(Building* b);
+    // the "Return ownership" line: an NPC faction's building in a player
+    // town that Evict does not apply to (no residents template)
+    bool offerReturn(Building* b);
+    // gives the building (and its furniture) to the faction (an NPC one for
+    // an offerTransfer building, the player's for an offerReturn one)
+    bool transfer(Building* b, const std::string& factionId);
+    bool returnToPlayer(Building* b);
+    // its owner's name
+    std::string ownerName(Building* b);
+
     // given to a merchant this session
     bool converted(Building* b);
 
@@ -34,13 +47,27 @@ namespace merchant
         std::string id;
         std::string label;
     };
-    // factions by name: real ones with a merchant, not the player's; allied
-    // (allies of the player), neutral (neither) and hostile (enemies) only if
-    // asked
-    void factionOptions(bool showAllied, bool showNeutral, bool showHostile,
-        std::vector<Option>& out, int& chosen);
+    // which factions factionOptions lists
+    struct FactionFilter
+    {
+        bool allied, neutral, hostile;  // by relation to the player
+        // also those the game's factions screen leaves out ("not real", the
+        // generation template) and, with needSquads, those with no squads
+        bool unlisted;
+        bool needSquads;  // only factions with a squad to offer
+        bool player;      // the player's faction first ("<name> (you)")
+        FactionFilter() : allied(true), neutral(true), hostile(false), unlisted(false),
+            needSquads(true), player(false) {}
+    };
+    // the faction's relation to the player as the picker's toggles sort it:
+    // -1 hostile (at war), 1 allied, 0 neutral (also for an unknown ID)
+    int relationToPlayer(const std::string& factionId);
+    // factions by name, never the player's unless filter.player
+    void factionOptions(const FactionFilter& filter, std::vector<Option>& out, int& chosen);
     // building roles (BuildingDesignation, id = the number) with squads for
-    // this faction, Shop first; label "Shop (12)"
+    // this faction, Shop first; label "Shop (12)". A faction with no squads
+    // (an unlisted one) gets its own squads of any role and every squad
+    // without a faction.
     void designationOptions(const std::string& faction, std::vector<Option>& out, int& chosen);
     // squad templates of that role for the faction: placed by its towns, or
     // its own with a role; by name; chosen = the default
@@ -145,4 +172,8 @@ namespace merchant
     int designationFor(const std::string& squadId);
     // the object factory has nothing queued
     bool factoryIdle();
+    // the template makes someone: a leader, or a member slot that can (picker rule)
+    bool makesSomeone(GameData* squad);
+    // someone who is not an animal (visitor squads)
+    bool makesPerson(GameData* squad);
 }

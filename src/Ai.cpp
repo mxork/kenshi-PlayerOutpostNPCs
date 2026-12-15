@@ -269,6 +269,11 @@ namespace ai
             .s("keep", keep).i("chosen", chosen));
     }
 
+    std::string squadDefaultLabel(const std::string& squadId)
+    {
+        return defaultLabel(data(squadId, SQUAD_TEMPLATE));
+    }
+
     std::string packageName(const std::string& packageId)
     {
         if (packageId.empty())

@@ -11,6 +11,7 @@
 #include "Settings.h"
 #include "Squads.h"
 #include "Work.h"
+#include "Visitors.h"
 
 #include <kenshi/Building/Building.h>
 #include <kenshi/Character.h>
@@ -19,7 +20,10 @@
 #include <kenshi/Town.h>
 #include <kenshi/Faction.h>
 #include <kenshi/Globals.h>
+#include <kenshi/Faction.h>
+#include <kenshi/GameData.h>
 #include <kenshi/SaveManager.h>
+#include <kenshi/Town.h>
 #include <kenshi/gui/TitleScreen.h>
 #include <kenshi/util/hand.h>
 
@@ -695,6 +699,58 @@ namespace
     }
 
 
+    // after Kenshi's Import of testpontownsquadsimport (a player town with
+    // one town squad entry, Flotsam Ninjas): does the town's list come
+    // through (Town::loadState with the import flag), and its squads?
+    // Only logs and checks; the import drops non-player platoons
+    bool caseImportTownSquads(Case& c)
+    {
+        int entries = 0;
+        std::string records = visitors::describeRecords(&entries);
+        // "town:entries:present;...": the present counts summed
+        int present = 0;
+        std::stringstream all(records);
+        std::string one;
+        while (std::getline(all, one, ';'))
+        {
+            size_t last = one.rfind(':');
+            if (last != std::string::npos)
+                present += std::atoi(one.c_str() + last + 1);
+        }
+        // the squads Import dropped are spawned again once the town loads
+        if ((entries == 0 || present == 0) && inStep(c) < 60000)
+            return false;
+        LogLine d("test_detail");
+        d.s("records", records).i("entries", entries).i("present", present);
+        ponlog::always(d);
+        check(c, "list_kept", entries > 0, d);
+        check(c, "squads_back", present > 0, d);
+        return true;
+    }
+
+    // a normal load of testpontownsquadsimport: the town's list must still be
+    // there a minute later (user, 2026-12-14: it emptied ~15 s after a load).
+    // Logs the list every 5 s; the town loads (visitor_load*) log their caller
+    bool caseTownSquadsKept(Case& c)
+    {
+        int entries = 0;
+        std::string records = visitors::describeRecords(&entries);
+        DWORD at = inStep(c);
+        static DWORD s_logged = 0xffffffff;   // the last 5 s block logged
+        if (at / 5000 != s_logged)
+        {
+            s_logged = at / 5000;
+            ponlog::always(LogLine("test_records").i("ms", static_cast<long>(at))
+                .s("records", records).i("entries", entries));
+        }
+        if (at < 60000)
+            return false;
+        LogLine d("test_detail");
+        d.s("records", records).i("entries", entries);
+        check(c, "list_kept_60s", entries > 0, d);
+        return true;
+    }
+
     // testpon3workbuildings (a Holy farm village barracks squad, 'working
     // mines and farms', resident in H; player machines outdoors: well W,
     // stone mine M, ore drill O, vegetable farms F1 F2): for each resident
@@ -825,8 +881,599 @@ namespace
         return true;
     }
 
+    // Transfer ownership of the empty shack A to the Holy Nation, then
+    // Return it; and the picker's "Unlisted factions" lists more factions,
+    // each with squads to offer
+    // transfer and return a building: houses and gates are not offered
+    // (they take residents), an outdoor machine is (testpon3workbuildings'
+    // well W, a case run only when named)
+    void checkTransferRoundTrip(Case& c, const char* name)
+    {
+        Building* b = fixture(name);
+        if (!b)
+        {
+            check(c, "fixture", false);
+            return;
+        }
+        check(c, "offer_transfer_before", merchant::offerTransfer(b) && !merchant::offerReturn(b),
+            describe("test_detail", name, b));
+        bool moved = merchant::transfer(b, HOLY_NATION);
+        LogLine d = describe("test_detail", name, b);
+        check(c, "transferred", moved && !b->isThePlayer() && b->getFaction()
+            && b->getFaction()->data && b->getFaction()->data->stringID == HOLY_NATION, d);
+        check(c, "offer_return", merchant::offerReturn(b) && !merchant::offerTransfer(b)
+            && !merchant::offerAdd(b) && !merchant::offerEvict(b), d);
+        bool back = merchant::returnToPlayer(b);
+        d = describe("test_detail", name, b);
+        check(c, "returned", back && b->isThePlayer(), d);
+        check(c, "offer_transfer_after", merchant::offerTransfer(b), d);
+    }
+
+    bool caseTransferW(Case& c)
+    {
+        checkTransferRoundTrip(c, "W");
+        return true;
+    }
+
+    // testpon1: the houses A and gate E are not offered a transfer (A offers
+    // Add resident); the unlisted factions all have squads
+    bool caseTransferA(Case& c)
+    {
+        Building* a = fixture("A");
+        Building* e = fixture("E");
+        check(c, "house_not_offered", a && !merchant::offerTransfer(a) && merchant::offerAdd(a),
+            describe("test_detail", "A", a));
+        check(c, "gate_not_offered", e && !merchant::offerTransfer(e),
+            describe("test_detail", "E", e));
+
+        std::vector<merchant::Option> listed, all;
+        int chosen = -1;
+        merchant::FactionFilter f;
+        f.allied = f.neutral = f.hostile = true;
+        merchant::factionOptions(f, listed, chosen);
+        f.unlisted = true;
+        merchant::factionOptions(f, all, chosen);
+        int extraWithSquads = 0, extra = 0;
+        std::string empty;
+        for (size_t i = 0; i < all.size(); ++i)
+        {
+            bool inListed = false;
+            for (size_t k = 0; k < listed.size() && !inListed; ++k)
+                inListed = listed[k].id == all[i].id;
+            if (inListed)
+                continue;
+            ++extra;
+            std::vector<merchant::Option> roles;
+            int r = -1;
+            merchant::designationOptions(all[i].id, roles, r);
+            if (!roles.empty())
+                ++extraWithSquads;
+            else
+                empty += all[i].label + ";";
+        }
+        LogLine u("test_detail");
+        u.i("listed", static_cast<long>(listed.size())).i("all", static_cast<long>(all.size()))
+            .i("extra", extra).i("extra_with_squads", extraWithSquads).s("no_squads", empty);
+        ponlog::always(u);
+        check(c, "unlisted_adds_factions", extra > 0, u);
+        check(c, "unlisted_have_squads", extra == extraWithSquads, u);
+        return true;
+    }
+
+    // the Visitor squads button shows over the town panel of the outpost (the
+    // reference save starts with the camera in it), with the setting on
+    bool caseVisitorButton(Case& c)
+    {
+        if (c.step == 0)
+        {
+            g_settings.showVisitorButton = true;  // this run only: not saved
+            next(c);
+            return false;
+        }
+        Town* t = visitors::panelTown();
+        bool shown = visitors::buttonShown();
+        if (!(t && shown) && inStep(c) < 10000)
+            return false;
+        Faction* f = t ? t->getFaction() : NULL;
+        LogLine d("test_detail");
+        d.s("case", c.name).b("panel_visible", t != NULL).s("town", t ? t->getName() : "")
+            .b("player_town", f && f->isPlayer).b("button", shown);
+        check(c, "panel_visible", t != NULL, d);
+        check(c, "player_town", f && f->isPlayer, d);
+        check(c, "button_shown", shown, d);
+        ponlog::always(d);
+        g_settings.showVisitorButton = false;
+        return true;
+    }
+
+    // ---- visitor squads
+
+    const char* const TMP_SAVE = "testponTMP";  // never the reference save
+
+    // the outpost: the town of fixture A
+    TownBase* outpost()
+    {
+        Building* a = fixture("A");
+        return a ? a->getTown() : NULL;
+    }
+
+    double gameHours()
+    {
+        return ou ? ou->getTimeStamp_inGameHours().getTotalHours() : 0.0;
+    }
+
+    // the first row for the squad (0 if none)
+    int idOf(TownBase* t, const std::string& squad)
+    {
+        std::vector<visitors::Entry> list = t ? visitors::entries(t) : std::vector<visitors::Entry>();
+        for (size_t i = 0; i < list.size(); ++i)
+            if (list[i].squad == squad)
+                return list[i].id;
+        return 0;
+    }
+
+    LogLine visitorDetail(Case& c, TownBase* t, const std::string& squad)
+    {
+        std::vector<squads::Found> found;
+        std::vector<visitors::Entry> list = t ? visitors::entries(t) : std::vector<visitors::Entry>();
+        for (size_t i = 0; i < list.size(); ++i)
+            if (list[i].squad == squad)
+            {
+                squads::byIds(list[i].platoons, found);
+            }
+        LogLine d("test_detail");
+        d.s("case", c.name).b("town", t != NULL).s("squad", squad)
+            .i("present", t ? visitors::present(t, idOf(t, squad)) : -1)
+            .i("found_by_id", static_cast<long>(found.size()))
+            .i("entries", t ? static_cast<long>(visitors::entries(t).size()) : -1)
+            .f("hours", gameHours());
+        std::vector<squads::Found> any;
+        squads::withTemplate(squad, any);
+        d.i("with_template", static_cast<long>(any.size()));
+        for (size_t i = 0; i < any.size() && i < 4; ++i)
+        {
+            squads::VisitorView v = squads::viewVisitor(any[i].platoon);
+            squads::Info info = squads::info(any[i].platoon);
+            char key[32];
+            std::sprintf(key, "t%d", static_cast<int>(i));
+            std::string k(key);
+            d.s((k + "_faction").c_str(), any[i].faction ? any[i].faction->getName() : "")
+                .s((k + "_platoon").c_str(), v.platoonId)
+                .s((k + "_home_town").c_str(), v.homeTown ? v.homeTown->getName() : "")
+                .s((k + "_home").c_str(), v.homeObject
+                    ? static_cast<Building*>(v.homeObject)->getName() : "")
+                .b((k + "_active").c_str(), info.active).i((k + "_size").c_str(), info.size)
+                .i((k + "_type").c_str(), v.squadType);
+        }
+        for (size_t i = 0; i < found.size() && i < 4; ++i)
+        {
+            squads::Info info = squads::info(found[i].platoon);
+            char key[32];
+            std::sprintf(key, "faction%d", static_cast<int>(i));
+            d.s(key, found[i].faction ? found[i].faction->getName() : "");
+            std::sprintf(key, "size%d", static_cast<int>(i));
+            d.i(key, info.size);
+        }
+        return d;
+    }
+
+    // every squad of the squad's rows has t as home town and survives the
+    // game's unload check (the home-town hook gives visitors their town)
+    void checkVisitorsHomed(Case& c, TownBase* t, const std::string& squad, const LogLine& d)
+    {
+        std::vector<squads::Found> found;
+        std::vector<visitors::Entry> list = visitors::entries(t);
+        for (size_t i = 0; i < list.size(); ++i)
+            if (list[i].squad == squad)
+                squads::byIds(list[i].platoons, found);
+        bool homed = !found.empty(), kept = !found.empty();
+        for (size_t i = 0; i < found.size(); ++i)
+        {
+            homed = homed && squads::homeTown(found[i].platoon) == t;
+            kept = kept && squads::keptOnUnload(found[i].platoon, NULL);
+        }
+        check(c, "visitors_home_town", homed, d);
+        check(c, "visitors_kept_on_unload", kept, d);
+    }
+
+    // the first bar squad offered, two of them, always
+    bool firstChoice(visitors::Entry& e)
+    {
+        std::vector<visitors::Choice> choices;
+        visitors::choices(true, false, false, choices);
+        if (choices.empty())
+            return false;
+        e.squad = choices[0].squad;
+        e.faction = choices[0].faction;
+        e.count = 2;
+        e.chance = 100;
+        return true;
+    }
+
+    std::string s_squad;  // the squad the visitor cases added
+    std::string s_package;  // the AI package visitor_ai chose
+
+    // the window opens over the outpost and lists its entries
+    bool caseVisitorWindow(Case& c)
+    {
+        TownBase* t = outpost();
+        if (c.step == 0)
+        {
+            check(c, "outpost", t != NULL);
+            if (!t)
+                return true;
+            visitors::openWindow(t);
+            next(c);
+            return false;
+        }
+        if (inStep(c) < 1500)
+            return false;
+        int rows = visitors::windowRows();
+        long entries = t ? static_cast<long>(visitors::entries(t).size()) : -1;
+        LogLine d("test_detail");
+        d.s("case", c.name).i("rows", rows).i("entries", entries);
+        check(c, "window_open", visitors::windowOpen(), d);
+        check(c, "rows_match", rows == entries, d);
+        check(c, "closed", visitors::closeWindow(), d);
+        return true;
+    }
+
+    // log-only: the spawn nodes the game's picker returns for the outpost
+    bool caseVisitorNodes(Case& c)
+    {
+        TownBase* t = outpost();
+        check(c, "outpost", t != NULL);
+        if (t)
+            check(c, "has_nodes", visitors::nodeCensus(t) > 0);
+        return true;
+    }
+
+    // the window's filters: visitor squads, unique recruits, other squads
+    bool caseVisitorKinds(Case& c)
+    {
+        std::vector<visitors::Choice> v, r, o, none;
+        visitors::choices(true, false, false, v);
+        visitors::choices(false, true, false, r);
+        visitors::choices(false, false, true, o);
+        visitors::choices(false, false, false, none);
+        bool kindsRight = true;
+        for (size_t i = 0; i < v.size(); ++i) kindsRight = kindsRight && v[i].kind == visitors::VISITOR;
+        for (size_t i = 0; i < r.size(); ++i) kindsRight = kindsRight && r[i].kind == visitors::RECRUIT;
+        for (size_t i = 0; i < o.size(); ++i) kindsRight = kindsRight && o[i].kind == visitors::OTHER;
+        LogLine d("test_detail");
+        d.s("case", c.name).i("visitors", static_cast<long>(v.size()))
+            .i("recruits", static_cast<long>(r.size())).i("others", static_cast<long>(o.size()));
+        for (size_t i = 0; i < r.size() && i < 8; ++i)
+        {
+            char key[16];
+            std::sprintf(key, "recruit_%d", static_cast<int>(i));
+            d.s(key, r[i].label);
+        }
+        for (size_t i = 0; i < v.size() && i < 8; ++i)
+        {
+            char key[16];
+            std::sprintf(key, "visitor_%d", static_cast<int>(i));
+            d.s(key, v[i].label);
+        }
+        ponlog::always(d);
+        check(c, "visitors", !v.empty(), d);
+        check(c, "recruits", !r.empty(), d);
+        check(c, "others", o.size() > v.size(), d);
+        check(c, "none", none.empty(), d);
+        check(c, "kinds", kindsRight, d);
+        return true;
+    }
+
+    // a chosen AI package: the spawned squads run it, the entry keeps it
+    bool caseVisitorAi(Case& c)
+    {
+        TownBase* t = outpost();
+        switch (c.step)
+        {
+        case 0:
+        {
+            visitors::Entry e;
+            check(c, "outpost", t != NULL);
+            check(c, "choices", firstChoice(e));
+            if (!t || e.squad.empty())
+                return true;
+            std::vector<merchant::Option> options;
+            int chosen = 0;
+            ai::packageOptions(false, e.squad, "", options, chosen);
+            // a package other than the default: "Wandering from town to town" if offered
+            for (size_t i = 1; i < options.size(); ++i)
+                if (e.package.empty() || options[i].id == "2675-gamedata.base")
+                    e.package = options[i].id;
+            check(c, "has_package", !e.package.empty());
+            s_squad = e.squad;
+            s_package = e.package;
+            ponlog::always(LogLine("test_visitor_ai").s("squad", e.squad).s("package", e.package)
+                .s("default", options.empty() ? "" : options[0].label)
+                .s("label", visitors::aiLabel(e.squad, e.package)));
+            check(c, "spawned_2", visitors::add(t, e) == 2);
+            next(c);
+            return false;
+        }
+        case 1:
+        {
+            if (inStep(c) < 3000)
+                return false;
+            std::vector<visitors::Entry> list = visitors::entries(t);
+            std::vector<squads::Found> found;
+            bool kept = false;
+            for (size_t i = 0; i < list.size(); ++i)
+                if (list[i].squad == s_squad)
+                {
+                    kept = list[i].package == s_package;
+                    squads::byIds(list[i].platoons, found);
+                }
+            int running = 0;
+            LogLine d("test_detail");
+            d.s("case", c.name).s("package", s_package).i("found", static_cast<long>(found.size()));
+            for (size_t i = 0; i < found.size(); ++i)
+            {
+                std::string rep = squads::replacementAI(found[i].platoon);
+                std::string cur = squads::currentPackage(found[i].platoon);
+                char key[24];
+                std::sprintf(key, "replacement_%d", static_cast<int>(i));
+                d.s(key, rep);
+                std::sprintf(key, "current_%d", static_cast<int>(i));
+                d.s(key, cur);
+                if (rep == s_package)
+                    ++running;
+            }
+            ponlog::always(d);
+            check(c, "entry_keeps_package", kept, d);
+            check(c, "squads_run_it", found.size() == 2 && running == 2, d);
+            // back to the default: the squads lose the replacement
+            visitors::Entry e = list.empty() ? visitors::Entry() : list[0];
+            e.package = "";
+            visitors::update(t, e.id, e);
+            int defaulted = 0;
+            for (size_t i = 0; i < found.size(); ++i)
+                if (squads::replacementAI(found[i].platoon).empty())
+                    ++defaulted;
+            check(c, "default_again", defaulted == static_cast<int>(found.size()), d);
+            check(c, "removed_2", visitors::remove(t, idOf(t, s_squad)) == 2, d);
+            return true;
+        }
+        }
+        return true;
+    }
+
+    // add a bar squad: two squads arrive, of its faction; remove: they go
+    bool caseVisitorSpawn(Case& c)
+    {
+        TownBase* t = outpost();
+        switch (c.step)
+        {
+        case 0:
+        {
+            visitors::Entry e;
+            check(c, "outpost", t != NULL);
+            check(c, "choices", firstChoice(e));
+            if (!t || e.squad.empty())
+                return true;
+            s_squad = e.squad;
+            ponlog::always(LogLine("test_visitor").s("squad", e.squad)
+                .s("name", visitors::squadName(e.squad)).s("faction", e.faction)
+                .f("hours", gameHours()));
+            int made = visitors::add(t, e);
+            check(c, "spawned_2", made == 2, visitorDetail(c, t, e.squad));
+            next(c);
+            return false;
+        }
+        case 1:
+        {
+            if (inStep(c) < 5000)
+                return false;
+            LogLine d = visitorDetail(c, t, s_squad);
+            ponlog::always(d);
+            std::vector<squads::Found> found;
+            std::vector<visitors::Entry> list = visitors::entries(t);
+            for (size_t i = 0; i < list.size(); ++i)
+                if (list[i].squad == s_squad)
+                    squads::byIds(list[i].platoons, found);
+            bool npc = !found.empty();
+            for (size_t i = 0; i < found.size(); ++i)
+                npc = npc && found[i].faction && !found[i].faction->isPlayer;
+            check(c, "present_2", found.size() == 2, d);
+            check(c, "npc_faction", npc, d);
+            check(c, "entry_listed", visitors::entries(t).size() == 1, d);
+            checkVisitorsHomed(c, t, s_squad, d);
+            // the same squad again: a second row, its own squad
+            int first = idOf(t, s_squad);
+            visitors::Entry again = list.empty() ? visitors::Entry() : list[0];
+            again.count = 1;
+            check(c, "second_row_spawned_1", visitors::add(t, again) == 1, d);
+            std::vector<visitors::Entry> rows = visitors::entries(t);
+            int second = rows.size() == 2 ? rows[1].id : 0;
+            check(c, "two_rows", rows.size() == 2 && second != first, d);
+            check(c, "first_row_kept_2", visitors::present(t, first) == 2, d);
+            check(c, "second_row_removed_1", visitors::remove(t, second) == 1, d);
+            check(c, "removed_2", visitors::remove(t, first) == 2, d);
+            next(c);
+            return false;
+        }
+        default:
+        {
+            if (inStep(c) < 3000)
+                return false;
+            LogLine d = visitorDetail(c, t, s_squad);
+            check(c, "gone", visitors::present(t, idOf(t, s_squad)) == 0, d);
+            check(c, "no_entries", visitors::entries(t).empty(), d);
+            return true;
+        }
+        }
+    }
+
+    // a day later a lost squad comes back (chance 100): one of two removed,
+    // the timer aged a day, then two again
+    bool caseVisitorDaily(Case& c)
+    {
+        TownBase* t = outpost();
+        switch (c.step)
+        {
+        case 0:
+        {
+            visitors::Entry e;
+            check(c, "outpost", t != NULL);
+            check(c, "choices", firstChoice(e));
+            if (!t || e.squad.empty())
+                return true;
+            s_squad = e.squad;
+            check(c, "spawned_2", visitors::add(t, e) == 2, visitorDetail(c, t, e.squad));
+            next(c);
+            return false;
+        }
+        case 1:
+        {
+            if (inStep(c) < 3000)
+                return false;
+            std::vector<visitors::Entry> list = visitors::entries(t);
+            std::vector<squads::Found> found;
+            if (!list.empty())
+                squads::byIds(list[0].platoons, found);
+            check(c, "found_2", found.size() == 2, visitorDetail(c, t, s_squad));
+            if (found.empty())
+                return true;
+            check(c, "one_removed", squads::removeSquad(found[0]));
+            next(c);
+            return false;
+        }
+        case 2:
+            if (inStep(c) < 3000)
+                return false;
+            check(c, "present_1", visitors::present(t, idOf(t, s_squad)) == 1, visitorDetail(c, t, s_squad));
+            visitors::ageTopUp(t, 25.0);
+            next(c);
+            return false;
+        case 3:
+            if (inStep(c) < 5000)
+                return false;
+            check(c, "back_to_2", visitors::present(t, idOf(t, s_squad)) == 2, visitorDetail(c, t, s_squad));
+            check(c, "removed_2", visitors::remove(t, idOf(t, s_squad)) == 2, visitorDetail(c, t, s_squad));
+            next(c);
+            return false;
+        default:
+            if (inStep(c) < 3000)
+                return false;
+            check(c, "gone", visitors::present(t, idOf(t, s_squad)) == 0 && visitors::entries(t).empty(),
+                visitorDetail(c, t, s_squad));
+            return true;
+        }
+    }
+
+    std::string saveFile(SaveManager* sm, const char* name)
+    {
+        std::string dir = sm->location;
+        if (!dir.empty() && dir[dir.size() - 1] != '\\' && dir[dir.size() - 1] != '/')
+            dir += "\\";
+        return dir + name + "\\quick.save";
+    }
+
+    bool fileExists(const std::string& path)
+    {
+        return GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+    }
+
+    // save as TMP_SAVE and wait for the file; true when over
+    bool saveTmp(Case& c, int firstStep)
+    {
+        SaveManager* sm = SaveManager::getSingleton();
+        if (c.step == firstStep)
+        {
+            std::string file = saveFile(sm, TMP_SAVE);
+            ponlog::always(LogLine("test_save").s("name", TMP_SAVE).s("location", sm->location)
+                .s("file", file).b("existed", fileExists(file)));
+            ponlog::flush();
+            sm->save(TMP_SAVE, false);
+            next(c);
+            return false;
+        }
+        bool written = sm->signal == 0 && fileExists(saveFile(sm, TMP_SAVE));
+        if (inStep(c) < 3000 || (!written && inStep(c) < 60000))
+            return false;
+        check(c, "tmp_saved", written, LogLine("test_detail").s("case", c.name)
+            .i("signal", sm->signal).s("file", saveFile(sm, TMP_SAVE)));
+        return true;
+    }
+
+    // run 1 (only when named): two visitors, then save as TMP_SAVE
+    bool caseSaveVisitorsWrite(Case& c)
+    {
+        TownBase* t = outpost();
+        if (c.step == 0)
+        {
+            visitors::Entry e;
+            check(c, "outpost", t != NULL);
+            check(c, "choices", firstChoice(e));
+            if (!t || e.squad.empty())
+                return true;
+            s_squad = e.squad;
+            check(c, "spawned_2", visitors::add(t, e) == 2, visitorDetail(c, t, e.squad));
+            next(c);
+            return false;
+        }
+        if (c.step == 1)
+        {
+            if (inStep(c) < 5000)
+                return false;
+            LogLine d = visitorDetail(c, t, s_squad);
+            ponlog::always(d);
+            check(c, "present_2", visitors::present(t, idOf(t, s_squad)) == 2, d);
+            checkVisitorsHomed(c, t, s_squad, d);
+            next(c);
+        }
+        return saveTmp(c, 2);
+    }
+
+    // run 2 (loads TMP_SAVE): the list came back with the save, and so did
+    // the squads
+    bool caseSaveVisitorsReload(Case& c)
+    {
+        TownBase* t = outpost();
+        if (inStep(c) < 5000)
+            return false;
+        std::vector<visitors::Entry> list = t ? visitors::entries(t) : std::vector<visitors::Entry>();
+        std::string squad = list.empty() ? "" : list[0].squad;
+        LogLine d = visitorDetail(c, t, squad);
+        ponlog::always(d);
+        if (c.step == 0)
+        {
+            check(c, "outpost", t != NULL, d);
+            check(c, "entry_loaded", list.size() == 1 && list[0].count == 2, d);
+            check(c, "squads_kept", !squad.empty() && visitors::present(t, idOf(t, squad)) == 2, d);
+            // the saved home town comes back (Ownerships::load)
+            if (!list.empty())
+                checkVisitorsHomed(c, t, squad, d);
+            if (list.empty())
+                return true;
+            // one more after the load: its platoon ID must be a new one
+            visitors::Entry e = list[0];
+            e.count = 3;
+            check(c, "spawned_1", visitors::update(t, e.id, e) == 1, d);
+            next(c);
+            return false;
+        }
+        std::vector<std::string> ids = list.empty() ? std::vector<std::string>() : list[0].platoons;
+        bool distinct = ids.size() == 3;
+        for (size_t i = 0; i < ids.size(); ++i)
+            for (size_t j = i + 1; j < ids.size(); ++j)
+                distinct = distinct && ids[i] != ids[j];
+        std::vector<squads::Found> any;
+        squads::withTemplate(squad, any);
+        check(c, "ids_distinct", distinct, d);
+        check(c, "present_3", visitors::present(t, idOf(t, squad)) == 3, d);
+        check(c, "with_template_3", any.size() == 3, d);
+        checkVisitorsHomed(c, t, squad, d);
+        return true;
+    }
+
     Case s_cases[] = {
         { "fixtures", caseFixtures, 0, 0, 0 },
+        { "transfer_A", caseTransferA, 0, 0, 0 },
+        { "transfer_W", caseTransferW, 0, 0, 0 },
         { "residents_load", caseResidentsLoad, 0, 0, 0 },
         { "ai_D", caseAiD, 0, 0, 0 },
         { "intruder", caseIntruder, 0, 0, 0 },
@@ -838,6 +1485,17 @@ namespace
         { "gate_E", caseGateE, 0, 0, 0 },
         { "add_A_ai", caseAddAWithAi, 0, 0, 0 },
         { "import", caseImport, 0, 0, 0 },
+        { "import_town_squads", caseImportTownSquads, 0, 0, 0 },
+        { "town_squads_kept", caseTownSquadsKept, 0, 0, 0 },
+        { "visitor_button", caseVisitorButton, 0, 0, 0 },
+        { "visitor_window", caseVisitorWindow, 0, 0, 0 },
+        { "visitor_nodes", caseVisitorNodes, 0, 0, 0 },
+        { "visitor_spawn", caseVisitorSpawn, 0, 0, 0 },
+        { "visitor_kinds", caseVisitorKinds, 0, 0, 0 },
+        { "visitor_ai", caseVisitorAi, 0, 0, 0 },
+        { "visitor_daily", caseVisitorDaily, 0, 0, 0 },
+        { "save_visitors_write", caseSaveVisitorsWrite, 0, 0, 0 },
+        { "save_visitors_reload", caseSaveVisitorsReload, 0, 0, 0 },
     };
     const size_t CASE_COUNT = sizeof(s_cases) / sizeof(s_cases[0]);
     size_t s_caseIndex = 0;
@@ -846,17 +1504,26 @@ namespace
     {
         std::string list = "," + ini("cases", "all") + ",";
         // the import case needs an imported world, the others a loaded one
+        // (with others named, only when named too: other saves have no A-D)
         if (std::string(name) == "import")
-            return ini("import") == "1";
+            return ini("import") == "1"
+                && (list == ",all," || list.find(",import,") != std::string::npos);
+        if (std::string(name) == "import_town_squads")
+            return ini("import") == "1"
+                && list.find(",import_town_squads,") != std::string::npos;
         // needs testpon2intruder (REF=test/testpon2intruder.ini): only when named
         if (std::string(name) == "intruder_walled")
             return list.find(",intruder_walled,") != std::string::npos;
         // needs testpon3workbuildings: only when named
-        if (std::string(name) == "work_machines")
-            return list.find(",work_machines,") != std::string::npos;
+        if (std::string(name) == "work_machines" || std::string(name) == "transfer_W"
+            || std::string(name) == "town_squads_kept")
+            return list.find(std::string(",") + name + ",") != std::string::npos;
         if (ini("import") == "1")
             return list.find(std::string(",") + name + ",") != std::string::npos;
-        return list == ",all," || list.find(std::string(",") + name + ",") != std::string::npos;
+        // save_ cases write and reload testponTMP: only when named
+        bool namedOnly = std::string(name).compare(0, 5, "save_") == 0;
+        return (list == ",all," && !namedOnly)
+            || list.find(std::string(",") + name + ",") != std::string::npos;
     }
 
     void runCases()
@@ -950,7 +1617,7 @@ namespace
             startLoad();
     }
 
-    // never let test mode write a save of its own
+    // no autosaves in test mode (the save_ cases save to TMP_SAVE themselves)
     void holdAutosave()
     {
         SaveManager* sm = SaveManager::getSingleton();

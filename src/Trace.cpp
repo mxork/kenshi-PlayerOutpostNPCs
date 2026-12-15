@@ -46,6 +46,36 @@ namespace
         panelButtons(self, panel, category, true);
     }
 
+    // Building::getGUIData's overrides do not call it (each dispatches the
+    // categories itself; re/out_panelcat.c), so the panel line is added
+    // from each: ProductionBuilding (also Farm and Furnace, which call it),
+    // CraftingBuilding, UseableStuff, ResearchBuilding, TurretBuilding.
+    // RVAs from re/labels.txt (Steam 1.0.65).
+    typedef void (*GuiData)(Building*, DatapanelGUI*, int);
+    struct Override
+    {
+        const char* name;
+        uintptr_t rva;
+        GuiData orig;
+    };
+    Override s_overrides[] = {
+        { "ProductionBuilding::getGUIData", 0x2ffe70, NULL },
+        { "CraftingBuilding::getGUIData", 0x2ff030, NULL },
+        { "UseableStuff::getGUIData", 0x304e50, NULL },
+        { "ResearchBuilding::getGUIData", 0x309640, NULL },
+        { "TurretBuilding::getGUIData", 0x30c260, NULL },
+    };
+
+    template <int N>
+    void overrideGUIData_hook(Building* self, DatapanelGUI* panel, int category)
+    {
+        s_overrides[N].orig(self, panel, category);
+        panelButtons(self, panel, category, false);
+    }
+
+    GuiData s_overrideHooks[] = { overrideGUIData_hook<0>, overrideGUIData_hook<1>,
+        overrideGUIData_hook<2>, overrideGUIData_hook<3>, overrideGUIData_hook<4> };
+
     // Run 6: a converted house became the player's again around a save. Logs
     // every faction change of a converted building with the caller's RVA.
     void (*setFaction_orig)(Building*, Faction*, ActivePlatoon*);
@@ -82,4 +112,11 @@ void installTrace()
         &doorGUIData_orig);
     installHook("Building::setFaction", &Building::_NV_setFaction, setFaction_hook,
         &setFaction_orig);
+    char* base = reinterpret_cast<char*>(GetModuleHandleA(NULL));
+    for (size_t i = 0; i < sizeof(s_overrides) / sizeof(s_overrides[0]); ++i)
+    {
+        bool ok = KenshiLib::SUCCESS == KenshiLib::AddHook(base + s_overrides[i].rva,
+            s_overrideHooks[i], &s_overrides[i].orig);
+        ponlog::always(LogLine("hook").s("name", s_overrides[i].name).b("ok", ok));
+    }
 }

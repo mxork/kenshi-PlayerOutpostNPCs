@@ -7,7 +7,9 @@
 #include "Settings.h"
 #include "Squads.h"
 #include "Test.h"
+#include "Visitors.h"
 #include "Trace.h"
+#include "UiShared.h"
 
 #include <kenshi/Building/Building.h>
 #include <kenshi/gui/DatapanelGUI.h>
@@ -127,6 +129,7 @@ namespace
         MyGUI::Button* showAllied;
         MyGUI::Button* showNeutral;
         MyGUI::Button* showHostile;
+        MyGUI::Button* showUnlisted;  // factions the game's factions screen leaves out
         MyGUI::ComboBox* role;
         MyGUI::ComboBox* squad;
         MyGUI::ComboBox* preset;
@@ -169,6 +172,7 @@ namespace
         s_picker.aiChoice = NULL;
         s_picker.showAllAi = NULL;
         s_picker.showAllied = s_picker.showNeutral = s_picker.showHostile = s_picker.ok = s_picker.cancel = NULL;
+        s_picker.showUnlisted = NULL;
         s_picker.composition = NULL;
         s_picker.leaderBox = NULL;
         s_picker.sliders.clear();
@@ -246,7 +250,8 @@ namespace
         cw = w - frameW;
         s_picker.fieldW = cw - s_picker.fieldX - s_picker.pad;
         MyGUI::Widget* fields[] = { s_picker.factionChoice, s_picker.showAllied,
-            s_picker.showNeutral, s_picker.showHostile, s_picker.role, s_picker.squad,
+            s_picker.showNeutral, s_picker.showHostile, s_picker.showUnlisted, s_picker.role,
+            s_picker.squad,
             s_picker.preset, s_picker.aiChoice, s_picker.showAllAi };
         for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i)
             if (fields[i])
@@ -548,14 +553,21 @@ namespace
         refillSquads();
     }
 
+    bool ticked(MyGUI::Button* b)
+    {
+        return b && b->getStateSelected();
+    }
+
     void refillFactions()
     {
         std::string keep = chosenFaction();
         int chosen = -1;
-        bool allied = s_picker.showAllied && s_picker.showAllied->getStateSelected();
-        bool neutral = s_picker.showNeutral && s_picker.showNeutral->getStateSelected();
-        bool hostile = s_picker.showHostile && s_picker.showHostile->getStateSelected();
-        merchant::factionOptions(allied, neutral, hostile, s_picker.factions, chosen);
+        merchant::FactionFilter filter;
+        filter.allied = ticked(s_picker.showAllied);
+        filter.neutral = ticked(s_picker.showNeutral);
+        filter.hostile = ticked(s_picker.showHostile);
+        filter.unlisted = ticked(s_picker.showUnlisted);
+        merchant::factionOptions(filter, s_picker.factions, chosen);
         int kept = keep.empty() ? -1 : indexOf(s_picker.factions, keep);
         fill(s_picker.factionChoice, s_picker.factions, kept >= 0 ? kept : chosen);
         refillRoles();
@@ -667,11 +679,18 @@ namespace
     }
 
     void closeAiWindow();
+    void closeTransfer();
+
+    // factions the game's own factions screen does not list: "not real"
+    // ones, the generation template, and (in the picker) those with no
+    // squads placed or of their own
+    const char* const UNLISTED_CAPTION = "Unlisted factions";
 
     void openPicker(Building* b)
     {
         closePicker();
         closeAiWindow();
+        closeTransfer();
         MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
         if (!gui || !b)
             return;
@@ -682,7 +701,7 @@ namespace
         s_picker.building = hand(b);
 
         const MyGUI::IntSize& screen = MyGUI::RenderManager::getInstance().getViewSize();
-        int w = std::max(480, screen.width * 30 / 100);
+        int w = pickerWindowWidth();
         int row = std::max(26, screen.height * 28 / 1000);
         int h = row * 10;
         MyGUI::Window* win = gui->createWidget<MyGUI::Window>("Kenshi_WindowCX",
@@ -697,13 +716,7 @@ namespace
         int pad = row / 3;
         s_picker.row = row;
         s_picker.pad = pad;
-        // column 1: wide enough for its longest text, here or in the
-        // composition below
-        const char* firsts[] = { "Faction", "Building", "Squad", "Interior", "AI package", "Leader",
-            "Random", "Squad 9", "Animal 9", "Housemates 9" };
-        int labelW = 0;
-        for (size_t i = 0; i < sizeof(firsts) / sizeof(firsts[0]); ++i)
-            labelW = std::max(labelW, fitWidth(client, "Kenshi_TextboxStandardText", firsts[i]));
+        int labelW = pickerLabelWidth(client);
         int fieldW = cw - labelW - 3 * pad;
         s_picker.labelW = labelW;
         s_picker.fieldW = fieldW;
@@ -723,6 +736,9 @@ namespace
         y += row + pad;
         s_picker.showHostile = tick(client, 2 * pad + labelW, y, fieldW, row,
             "Hostile factions", false);
+        y += row + pad;
+        s_picker.showUnlisted = tick(client, 2 * pad + labelW, y, fieldW, row,
+            UNLISTED_CAPTION, false);
         y += row + pad;
         label(client, pad, y, labelW, row, "Building");
         s_picker.role = combo(client, 2 * pad + labelW, y, fieldW, row, s_picker.roles, -1);
@@ -901,6 +917,7 @@ namespace
     {
         closeAiWindow();
         closePicker();
+        closeTransfer();
         MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
         Platoon* p = b ? ai::residentSquad(b) : NULL;
         if (!gui || !p)
@@ -976,13 +993,188 @@ namespace
             .i("packages", static_cast<long>(s_ai.packages.size())));
     }
 
+    // ---- the Transfer ownership window: a faction for the building, with
+    // the picker's relation toggles (no squads needed)
+
+    struct TransferWindow
+    {
+        MyGUI::Window* window;
+        MyGUI::ComboBox* faction;
+        MyGUI::Button* showAllied;
+        MyGUI::Button* showNeutral;
+        MyGUI::Button* showHostile;
+        MyGUI::Button* showUnlisted;
+        MyGUI::Button* ok;
+        MyGUI::Button* cancel;
+        hand building;
+        std::vector<merchant::Option> factions;
+    };
+    TransferWindow s_transfer;
+
+    void closeTransfer()
+    {
+        if (s_transfer.window)
+        {
+            s_transfer.window->setVisible(false);
+            s_toDestroy.push_back(s_transfer.window);
+        }
+        s_transfer.window = NULL;
+        s_transfer.faction = NULL;
+        s_transfer.showAllied = s_transfer.showNeutral = s_transfer.showHostile = NULL;
+        s_transfer.showUnlisted = s_transfer.ok = s_transfer.cancel = NULL;
+    }
+
+    std::string transferChosen()
+    {
+        size_t i = selected(s_transfer.faction);
+        return i < s_transfer.factions.size() ? s_transfer.factions[i].id : "";
+    }
+
+    void refillTransfer()
+    {
+        std::string keep = transferChosen();
+        merchant::FactionFilter filter;
+        filter.allied = ticked(s_transfer.showAllied);
+        filter.neutral = ticked(s_transfer.showNeutral);
+        filter.hostile = ticked(s_transfer.showHostile);
+        filter.unlisted = ticked(s_transfer.showUnlisted);
+        filter.needSquads = false;
+        int chosen = -1;
+        merchant::factionOptions(filter, s_transfer.factions, chosen);
+        int kept = keep.empty() ? -1 : indexOf(s_transfer.factions, keep);
+        fill(s_transfer.faction, s_transfer.factions, kept >= 0 ? kept : chosen);
+        if (s_transfer.ok)
+            s_transfer.ok->setEnabled(!s_transfer.factions.empty());
+    }
+
+    void onTransferToggled(MyGUI::Widget* sender)
+    {
+        MyGUI::Button* b = sender ? sender->castType<MyGUI::Button>(false) : NULL;
+        if (!b)
+            return;
+        b->setStateSelected(!b->getStateSelected());
+        refillTransfer();
+    }
+
+    // acted on in the next frame (the panel that opened the window changes)
+    std::string s_transferTo;
+    hand s_transferBuilding;
+
+    void onTransferOk(MyGUI::Widget*)
+    {
+        s_transferTo = transferChosen();
+        s_transferBuilding = s_transfer.building;
+        closeTransfer();
+    }
+
+    void onTransferCancel(MyGUI::Widget*)
+    {
+        closeTransfer();
+    }
+
+    void onTransferWindowButton(MyGUI::Window*, const std::string& name)
+    {
+        if (name == "close")
+            closeTransfer();
+    }
+
+    void openTransfer(Building* b)
+    {
+        closeTransfer();
+        closePicker();
+        closeAiWindow();
+        MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
+        if (!gui || !b)
+            return;
+        s_transfer.building = hand(b);
+        const MyGUI::IntSize& screen = MyGUI::RenderManager::getInstance().getViewSize();
+        int w = std::max(480, screen.width * 30 / 100);
+        int row = std::max(26, screen.height * 28 / 1000);
+        int pad = row / 3;
+        int clientH = pad + 6 * (row + pad) + pad + row + pad;
+        int h = clientH + row * 2;  // the frame, corrected below
+        MyGUI::Window* win = gui->createWidget<MyGUI::Window>("Kenshi_WindowCX",
+            (screen.width - w) / 2, (screen.height - h) / 2, w, h, MyGUI::Align::Default,
+            "Window", "PlayerOutpostNPCsTransfer");
+        win->setCaption("Transfer ownership: " + b->getName());
+        win->eventWindowButtonPressed += MyGUI::newDelegate(onTransferWindowButton);
+        s_transfer.window = win;
+        MyGUI::Widget* client = win->getClientWidget();
+        int frameH = win->getHeight() - client->getHeight();
+        win->setCoord((screen.width - w) / 2, std::max(0, (screen.height - clientH - frameH) / 2),
+            w, std::min(screen.height, clientH + frameH));
+        int cw = client->getWidth();
+
+        const char* firsts[] = { "Owner", "Faction" };
+        int labelW = 0;
+        for (size_t i = 0; i < sizeof(firsts) / sizeof(firsts[0]); ++i)
+            labelW = std::max(labelW, fitWidth(client, "Kenshi_TextboxStandardText", firsts[i]));
+        int fieldX = 2 * pad + labelW;
+        int fieldW = cw - fieldX - pad;
+        int y = pad;
+        label(client, pad, y, labelW, row, "Owner");
+        boxed(client, fieldX, y, fieldW, row, merchant::ownerName(b));
+        y += row + pad;
+        label(client, pad, y, labelW, row, "Faction");
+        std::vector<merchant::Option> none;
+        s_transfer.faction = combo(client, fieldX, y, fieldW, row, none, -1);
+        y += row + pad;
+        MyGUI::Button** ticks[] = { &s_transfer.showAllied, &s_transfer.showNeutral,
+            &s_transfer.showHostile, &s_transfer.showUnlisted };
+        const char* captions[] = { "Allied factions", "Neutral factions", "Hostile factions",
+            UNLISTED_CAPTION };
+        bool on[] = { true, true, false, false };
+        for (size_t i = 0; i < 4; ++i)
+        {
+            *ticks[i] = tick(client, fieldX, y, fieldW, row, captions[i], on[i]);
+            (*ticks[i])->eventMouseButtonClick -= MyGUI::newDelegate(onToggled);
+            (*ticks[i])->eventMouseButtonClick += MyGUI::newDelegate(onTransferToggled);
+            y += row + pad;
+        }
+        y += pad;
+        int bw = cw / 3;
+        s_transfer.ok = client->createWidget<MyGUI::Button>("Kenshi_Button1",
+            cw / 2 - bw - pad / 2, y, bw, row, MyGUI::Align::Default);
+        s_transfer.ok->setCaption("Transfer");
+        s_transfer.ok->eventMouseButtonClick += MyGUI::newDelegate(onTransferOk);
+        s_transfer.cancel = client->createWidget<MyGUI::Button>("Kenshi_Button1",
+            cw / 2 + pad / 2, y, bw, row, MyGUI::Align::Default);
+        s_transfer.cancel->setCaption("Cancel");
+        s_transfer.cancel->eventMouseButtonClick += MyGUI::newDelegate(onTransferCancel);
+        refillTransfer();
+        MyGUI::LayerManager::getInstance().upLayerItem(win);
+        ponlog::event(LogLine("transfer_open").s("building", b->getName())
+            .s("owner", merchant::ownerName(b))
+            .i("factions", static_cast<long>(s_transfer.factions.size())));
+    }
+
     // The buttons are a line in the selected building's own panel, made the
     // way the door's "Open/Close" line is (DatapanelGUI::setLineTextButton,
     // category 6, width 1.0, skin Kenshi_Button2): the game sizes, places and
     // styles it. Its click is acted on in the next frame: Evict changes the
     // panel that owns the button.
     const char* const PANEL_KEY = "Residents:";
-    const int PANEL_CATEGORY = 6;
+    const int PANEL_CATEGORY = 3;
+    const char* const ADD_CAPTION = "Add resident";
+    const char* const EVICT_CAPTION = "Evict";
+    const char* const TRANSFER_CAPTION = "Transfer ownership";
+    const char* const RETURN_CAPTION = "Return ownership";
+
+    // the panel line's action for this building, or NULL
+    const char* mainAction(Building* b)
+    {
+        // Add / Evict under "Show resident buttons"; Transfer / Return
+        // under "Show transfer ownership button" (Experimental)
+        if (g_settings.showButtons && merchant::offerAdd(b))
+            return ADD_CAPTION;
+        if (g_settings.showButtons && merchant::offerEvict(b))
+            return EVICT_CAPTION;
+        if (g_settings.showTransferButton && merchant::offerTransfer(b))
+            return TRANSFER_CAPTION;
+        if (g_settings.showTransferButton && merchant::offerReturn(b))
+            return RETURN_CAPTION;
+        return NULL;
+    }
     hand s_panelBuilding;  // the building whose panel last got the line
     bool s_panelClicked = false;
     bool s_aiClicked = false;
@@ -997,8 +1189,21 @@ namespace
         s_aiClicked = true;
     }
 
+    void actOnOwnerClick()
+    {
+        if (!s_transferTo.empty())
+        {
+            Building* b = s_transferBuilding.isValid() ? s_transferBuilding.getBuilding() : NULL;
+            if (b && merchant::offerTransfer(b))
+                merchant::transfer(b, s_transferTo);
+            s_transferTo.clear();
+            s_transferBuilding = hand();
+        }
+    }
+
     void actOnPanelClick()
     {
+        actOnOwnerClick();
         if (s_aiClicked)
         {
             s_aiClicked = false;
@@ -1014,10 +1219,16 @@ namespace
         ponlog::event(LogLine("panel_click").s("building", b ? b->getName() : ""));
         if (!b)
             return;
-        if (merchant::offerAdd(b))
+        // what the line offers (its caption)
+        const char* action = mainAction(b);
+        if (action == ADD_CAPTION)
             openPicker(b);
-        else if (merchant::offerEvict(b))
+        else if (action == EVICT_CAPTION)
             merchant::evict(b);
+        else if (action == TRANSFER_CAPTION)
+            openTransfer(b);
+        else if (action == RETURN_CAPTION)
+            merchant::returnToPlayer(b);
     }
 
     void updateButtons()
@@ -1036,6 +1247,7 @@ namespace
         destroyClosed();
         updateButtons();
         merchant::frame();
+        visitors::frame();
         test::frame();
     }
 }
@@ -1062,6 +1274,17 @@ namespace
             closeAiWindow();
             out = true;
         }
+        if (s_transfer.window)
+        {
+            ponlog::event(LogLine("transfer_esc"));
+            closeTransfer();
+            out = true;
+        }
+        if (visitors::closeWindow())
+        {
+            ponlog::event(LogLine("visitor_window_esc"));
+            out = true;
+        }
         return out;
     }
 }
@@ -1085,7 +1308,6 @@ void installUi()
 // updating the category's last line, which the next line is placed below.
 namespace
 {
-    const char* const SPACER_KEY = " ";
     const char* const AI_KEY = "AI:";
     const char* const AI_CAPTION = "Resident AI";
 
@@ -1111,60 +1333,83 @@ namespace
     }
 }
 
-// fromDoor: called by the DoorStuff::getGUIData hook (self is a door)
+namespace
+{
+    // a full-width button line, shown and subscribed (once) to the handler
+    DataPanelLine_Button* buttonLine(DatapanelGUI* panel, const char* key, const char* caption,
+        void (*handler)(MyGUI::Widget*))
+    {
+        DataPanelLine_Button* line = panel->setLineTextButton(key, caption, PANEL_CATEGORY, 1.0f,
+            "Kenshi_Button2");
+        showLine(line, true);
+        if (!line || !line->button)
+            return line;
+        line->button->setVisible(true);
+        if (line->button->getCaption() != caption)
+            line->button->setCaption(caption);
+        // once per button: a delegate already there is removed first
+        line->button->eventMouseButtonClick -= MyGUI::newDelegate(handler);
+        line->button->eventMouseButtonClick += MyGUI::newDelegate(handler);
+        return line;
+    }
+
+    void hideButtonLine(DatapanelGUI* panel, const char* key)
+    {
+        DataPanelLine_Button* line = static_cast<DataPanelLine_Button*>(findLine(panel, key));
+        showLine(line, false);
+        if (line && line->button)
+            line->button->setVisible(false);
+    }
+}
+
+// fromDoor: called by the DoorStuff::getGUIData hook (self is a door). The
+// lines stand in category 3, with the building's owner and "Town:" lines
+// (Building::getGUIData 0x301800): the upper box, which has room on every
+// kind of building (category 6, below, is full on work buildings; user
+// 2026-12-14). One line for whichever of Add resident / Evict / Transfer /
+// Return ownership applies (never two at once), then Resident AI: a line
+// hidden for one building still takes its row.
 void panelButtons(Building* self, DatapanelGUI* panel, int category, bool fromDoor)
 {
-    if (!self || !panel || category != PANEL_CATEGORY)
+    if (!self || !panel)
+        return;
+    if (category != PANEL_CATEGORY)
         return;
     if (self->imADoor != fromDoor)
         return;  // a door's line comes from its own hook, after its lines
     Building* b = self->imADoor ? self->doorParentBuilding() : self;
     if (!b)
         return;
-    bool add = g_settings.showButtons && merchant::offerAdd(b);
-    bool evict = !add && g_settings.showButtons && merchant::offerEvict(b);
-    DataPanelLine_Button* line = static_cast<DataPanelLine_Button*>(findLine(panel, PANEL_KEY));
-    DataPanelLine* spacer = findLine(panel, SPACER_KEY);
+    const char* caption = mainAction(b);
     // under Evict (made after it, so placed below it): with Evict only
-    bool aiEdit = evict && g_settings.showAiButton && merchant::offerAiEdit(b);
-    DataPanelLine_Button* aiLine = static_cast<DataPanelLine_Button*>(findLine(panel, AI_KEY));
+    bool aiEdit = caption == EVICT_CAPTION && g_settings.showAiButton
+        && merchant::offerAiEdit(b);
+    if (!caption)
+        hideButtonLine(panel, PANEL_KEY);
     if (!aiEdit)
-    {
-        showLine(aiLine, false);
-        if (aiLine && aiLine->button)
-            aiLine->button->setVisible(false);
-    }
-    if (!add && !evict)
-    {
-        showLine(spacer, false);
-        showLine(line, false);
-        if (line && line->button)
-            line->button->setVisible(false);
+        hideButtonLine(panel, AI_KEY);
+    if (!caption)
         return;
-    }
-    if (!line && !spacer)
-        panel->setLine(SPACER_KEY, "", PANEL_CATEGORY, false, false);  // the space above
-    spacer = findLine(panel, SPACER_KEY);
-    const char* caption = add ? "Add resident" : "Evict";
-    line = panel->setLineTextButton(PANEL_KEY, caption, PANEL_CATEGORY, 1.0f, "Kenshi_Button2");
     s_panelBuilding = hand(b);
-    showLine(spacer, true);
-    showLine(line, true);
-    if (!line || !line->button)
-        return;
-    line->button->setVisible(true);
-    if (line->button->getCaption() != caption)
-        line->button->setCaption(caption);
-    // once per button: a delegate already there is removed first
-    line->button->eventMouseButtonClick -= MyGUI::newDelegate(onPanelClick);
-    line->button->eventMouseButtonClick += MyGUI::newDelegate(onPanelClick);
-    if (!aiEdit)
-        return;
-    aiLine = panel->setLineTextButton(AI_KEY, AI_CAPTION, PANEL_CATEGORY, 1.0f, "Kenshi_Button2");
-    showLine(aiLine, true);
-    if (!aiLine || !aiLine->button)
-        return;
-    aiLine->button->setVisible(true);
-    aiLine->button->eventMouseButtonClick -= MyGUI::newDelegate(onAiPanelClick);
-    aiLine->button->eventMouseButtonClick += MyGUI::newDelegate(onAiPanelClick);
+    buttonLine(panel, PANEL_KEY, caption, onPanelClick);
+    if (aiEdit)
+        buttonLine(panel, AI_KEY, AI_CAPTION, onAiPanelClick);
+}
+
+int pickerWindowWidth()
+{
+    const MyGUI::IntSize& screen = MyGUI::RenderManager::getInstance().getViewSize();
+    return std::max(480, screen.width * 35 / 100);
+}
+
+int pickerLabelWidth(MyGUI::Widget* parent)
+{
+    // column 1: wide enough for its longest text, in the picker or in its
+    // composition
+    const char* firsts[] = { "Faction", "Building", "Squad", "Interior", "AI package", "Leader",
+        "Random", "Squad 9", "Animal 9", "Housemates 9" };
+    int labelW = 0;
+    for (size_t i = 0; i < sizeof(firsts) / sizeof(firsts[0]); ++i)
+        labelW = std::max(labelW, fitWidth(parent, "Kenshi_TextboxStandardText", firsts[i]));
+    return labelW;
 }

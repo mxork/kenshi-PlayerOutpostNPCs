@@ -27,6 +27,8 @@ namespace squads
     Info info(Platoon* p);
     // the active squad's characters, in the order they were made
     void characters(Platoon* p, std::vector<Character*>& out);
+    // its characters that are not dead (0 for a squad not loaded)
+    int living(Platoon* p);
     Character* leader(Platoon* p);
     // a faction's platoons (active and unloaded) whose home is this building
     // (compared as objects: two hands to one building need not compare equal)
@@ -62,6 +64,34 @@ namespace squads
     // Platoon::reCheckPersistenceOnUnload 0x9a6860) on an active squad and
     // reports whether it stayed persistent; puts the flag back if it did not
     bool keptOnUnload(Platoon* p, bool* wasPersistent);
+
+    // ---- town visitors (bar squads)
+
+    struct Found
+    {
+        Faction* faction;  // the faction list it is in
+        Platoon* platoon;
+    };
+    // every faction's platoons (active and unloaded) with these stringIDs
+    void byIds(const std::vector<std::string>& ids, std::vector<Found>& out);
+    // gone: an active squad's characters destroyed (the game then drops the
+    // empty squad), an unloaded one Faction::destroyPlatoon'd. False on a fault
+    bool removeSquad(const Found& f);
+    // a platoon's home and template, for the log
+    struct VisitorView
+    {
+        bool read;
+        TownBase* homeTown;
+        bool homeBuilding;
+        void* homeObject;  // the home building's RootObject (Building*), if any
+        std::string platoonId;
+        std::string templateId;
+        GameData* templateData;
+        int squadType;
+    };
+    VisitorView viewVisitor(Platoon* p);
+    // every faction's platoons made from this template (diagnostics)
+    void withTemplate(const std::string& templateId, std::vector<Found>& out);
     // adds or removes an object from what the owner owns; false on a fault
     bool own(Ownerships* owner, const hand& what, bool add);
 

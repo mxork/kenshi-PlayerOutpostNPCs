@@ -21,6 +21,8 @@
 // else, and every other caller of canIUseThisBuilding, is untouched.
 // Output stays in the machine (no hauling). Only with the setting "Allow
 // NPCs to work outdoor mines, farms, and wells" (Experimental, default off).
+// Without it, any non-player character in a player town runs the same
+// search limited to its own faction's buildings (Transfer ownership).
 //
 // Only the real goal: the '-pretend' one (AUTO_LABOURING_MINES_PRETEND 190,
 // AI::findMineToWorkAt_pretend 0x8c9ee0) only animates, and the game's
@@ -74,6 +76,8 @@ namespace
     // the character whose work search runs on this thread (TlsAlloc: a
     // __declspec(thread) variable is not set up in a DLL loaded late)
     DWORD s_tls = TLS_OUT_OF_INDEXES;
+    // the character whose own-buildings-only search runs on this thread
+    DWORD s_tlsOwn = TLS_OUT_OF_INDEXES;
 
     char* base()
     {
@@ -128,6 +132,29 @@ namespace
         __except (EXCEPTION_EXECUTE_HANDLER) { return NULL; }
     }
 
+    // Without the setting (user, 2026-12-14): a non-player character in a
+    // player town (or in no town, with a player town as its home) works the
+    // buildings its own faction owns there, e.g. a farm given to it with
+    // Transfer ownership. The town, else NULL.
+    TownBase* sehQualifiesOwn(void* ai)
+    {
+        __try
+        {
+            Character* me = aiMe(ai);
+            if (!me)
+                return NULL;
+            Faction* f = me->getFaction();
+            if (!f || f->isPlayer)
+                return NULL;
+            TownBase* t = aiTown(ai);
+            if (t)
+                return merchant::playerTownFaction(t) ? t : NULL;
+            TownBase* home = squads::homeTownOf(me);
+            return home && merchant::playerTownFaction(home) ? home : NULL;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return NULL; }
+    }
+
     // findMineToWorkAt's search, without its faction early-out and with our
     // mask; 'out' set as the game sets it. Returns the score (0: none);
     // -1 on a fault.
@@ -172,18 +199,35 @@ namespace
         return r;
     }
 
+    // the search, with canIUse limited to the character's own faction's
+    // buildings for this thread
+    float ownSearch(void* ai, TownBase* t, hand* out)
+    {
+        void* previous = TlsGetValue(s_tlsOwn);
+        TlsSetValue(s_tlsOwn, aiMe(ai));
+        float r = sehSearch(ai, t, out);
+        TlsSetValue(s_tlsOwn, previous);
+        return r;
+    }
+
     float findWork(Finder orig, void* ai, const hand* a, hand* out, bool flag)
     {
-        // the setting "Allow NPCs to work outdoor mines, farms, and wells"
-        TownBase* t = g_settings.outdoorWork && ai && out ? sehQualifies(ai) : NULL;
-        if (t)
+        if (ai && out)
         {
-            float r = ourSearch(ai, t, out);
+            // the setting "Allow NPCs to work outdoor mines, farms, and
+            // wells": residents, the player's machines too; else everyone
+            // in a player town, their own faction's machines only
+            TownBase* t = g_settings.outdoorWork ? sehQualifies(ai) : NULL;
+            float r = 0.0f;
+            if (t)
+                r = ourSearch(ai, t, out);
+            else if ((t = sehQualifiesOwn(ai)) != NULL && s_tlsOwn != TLS_OUT_OF_INDEXES)
+                r = ownSearch(ai, t, out);
             if (r > 0.0f)
                 return r;
             if (r < 0.0f)
                 ponlog::trace("work_search_fault", LogLine("work_search_fault"));
-            // nothing of ours: the game's own search (none in the player
+            // nothing found: the game's own search (none in the player
             // town; around the character when it stands in no town)
         }
         return orig(ai, a, out, flag);
@@ -221,9 +265,17 @@ namespace
         __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
 
+    bool sehSameFaction(Building* b, Character* c)
+    {
+        __try { return b && c && b->getFaction() == c->getFaction(); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
     bool canUse_hook(void* own, Building* b, Character* c)
     {
         bool r = canUse_orig(own, b, c);
+        if (c && s_tlsOwn != TLS_OUT_OF_INDEXES && TlsGetValue(s_tlsOwn) == c)
+            return r && sehSameFaction(b, c);
         if (r || !c || s_tls == TLS_OUT_OF_INDEXES || TlsGetValue(s_tls) != c)
             return r;
         return sehWidened(own, b);
@@ -279,6 +331,7 @@ namespace work
             ponlog::always(LogLine("hook").s("name", "work").b("ok", false).s("why", "TlsAlloc"));
             return;
         }
+        s_tlsOwn = TlsAlloc();
         hookAt("Ownerships::canIUseThisBuilding", RVA_CAN_USE, canUse_hook, &canUse_orig);
         hookAt("AI::findMineToWorkAt", RVA_FIND_MINE, findMine_hook, &findMine_orig);
     }

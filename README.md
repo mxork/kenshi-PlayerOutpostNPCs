@@ -34,7 +34,10 @@ info panel (lower left of the screen). It opens a picker:
 
 - **Faction.** Any real faction with someone to offer. Tick boxes show or hide
   allied, neutral and hostile factions. Yes, hostile factions will attack you.
-  Normal faction relations apply.
+  Normal faction relations apply. Tick **Unlisted factions** to also see the
+  factions the game's own factions screen leaves out, and factions with no
+  squads of their own. Such a faction gets its own squads of any role, plus
+  every squad that has no faction (those take the one you picked).
 - **Building.** What the FCS building designation will be: shop, bar, hospital,
   barracks, residential, etc.
 - **Squad.** List of squad types for that faction and building designation.
@@ -104,17 +107,59 @@ is selected. The interior preset, squad type, squad size, and AI package will
 be the same, but the characters and furniture will be recreated from their
 templates, the same as in NPC towns.
 
+Buildings you transferred to another faction are carried over with their new
+owner. Town squads are recreated in the town when it loads.
+
 ## Settings
 
 Options, MODS tab, **Outpost NPCs settings**:
 
 | setting | default |
 | --- | --- |
-| Show add resident/evict buttons | on |
-| Show resident AI button | off |
+| Show resident buttons | on |
 | Debug logging (to `RE_Kenshi_log.txt`) | off |
+| Show resident AI button (experimental) | off |
+| Show town squads button (experimental) | off |
+| Show transfer ownership button (experimental) | off |
+| Allow NPCs to work outdoor mines, farms, and wells (experimental) | off |
+
+With **Allow NPCs to work outdoor mines, farms, and wells** on, residents whose
+AI package works mines and farms (such as "working mines and farms") use the
+mines, farms, wells and refineries outside in your outpost. Crafting and
+research benches are left alone.
 
 They are saved to `settings.ini` in the mod's folder.
+
+#### Town squads
+
+Town squads (which the engine calls "bar flies") are squads that don't have
+a home building in the town, but still belong to the town: bar patrons, bounty
+hunters, vagrants, and some guard groups.
+
+Turn on **Show town squads button** in the settings (experimental).
+
+The **Town squads** menu has two tabs:
+
+- **Add squad.** Pick a faction and a squad, and an AI package. The tick
+  boxes choose which squads are listed: **Town squads** (squads which vanilla uses as town squads),
+  **Unique recruits** and **Other squads** (every other squad in the game).
+  The squad's leader and members are listed below. **Chance
+  to replenish per day** is the daily chance that a squad that has died or
+  left is replaced. Press **Add**: the squad arrives in town at once.
+- **Current squads.** One row per squad added, with **Remove** to send it
+  away for good.
+
+Squads are kept in your save. After an import they arrive again as soon as
+the town loads.
+
+#### Transferring ownership
+
+Many AI packages will not use a building or furniture which isn't owned by their
+faction. To help them out, you can manually transfer ownership of any built
+object without an interior to a faction: turrets, camp beds, cages, etc.
+
+Turn on **Show transfer ownership button** in the settings (experimental)
+to use it.
 
 ## Feedback
 

@@ -1,7 +1,8 @@
 // A button on the last tab (MODS) of Kenshi's options screen opens our settings
 // window, as sparring-redux and RE_Kenshi do: whether the Add resident / Evict
 // line shows in a building's panel, debug logging, and under "Experimental" the
-// Resident AI line and residents working the player town's outdoor machines.
+// Resident AI line, residents working the player town's outdoor machines and
+// the Town squads line (a town's panel).
 #include "Hook.h"
 #include "Log.h"
 #include "Settings.h"
@@ -33,6 +34,8 @@ namespace
         ponlog::always(LogLine("settings").b("show_buttons", g_settings.showButtons)
             .b("show_ai_button", g_settings.showAiButton)
             .b("outdoor_work", g_settings.outdoorWork)
+            .b("show_visitor_button", g_settings.showVisitorButton)
+            .b("show_transfer_button", g_settings.showTransferButton)
             .b("debug", g_settings.debugLog));
     }
 
@@ -106,17 +109,22 @@ namespace
         s_window->setCaption("Player Outpost NPCs");
         s_window->eventWindowButtonPressed += MyGUI::newDelegate(onWindowButton);
         MyGUI::Widget* client = s_window->getClientWidget();
-        addTick(client, 0, "Show add resident/evict buttons", g_settings.showButtons,
+        addTick(client, 0, "Show resident buttons", g_settings.showButtons,
             onTick<&Settings::showButtons>, "PlayerOutpostNPCsShowButtons");
         addTick(client, 1, "Debug logging", g_settings.debugLog,
             onTick<&Settings::debugLog>, "PlayerOutpostNPCsDebug");
         addHeader(client, 2, "Experimental", "PlayerOutpostNPCsExperimental");
+        // the buttons first, the outdoor work last
         addTick(client, 3, "Show resident AI button", g_settings.showAiButton,
             onTick<&Settings::showAiButton>, "PlayerOutpostNPCsShowAiButton");
-        addTick(client, 4, "Allow NPCs to work outdoor mines, farms, and wells",
+        addTick(client, 4, "Show town squads button", g_settings.showVisitorButton,
+            onTick<&Settings::showVisitorButton>, "PlayerOutpostNPCsShowVisitorButton");
+        addTick(client, 5, "Show transfer ownership button", g_settings.showTransferButton,
+            onTick<&Settings::showTransferButton>, "PlayerOutpostNPCsShowTransferButton");
+        addTick(client, 6, "Allow NPCs to work outdoor mines, farms, and wells",
             g_settings.outdoorWork, onTick<&Settings::outdoorWork>,
             "PlayerOutpostNPCsOutdoorWork");
-        const int rows = 5;
+        const int rows = 7;
         // shrink the window to its rows, keeping it centred
         const int frame = s_window->getHeight() - client->getHeight();
         const int height = frame + 2 * topPad() + rows * rowPitch();

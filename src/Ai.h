@@ -36,6 +36,9 @@ namespace ai
     void goalLines(const std::string& packageId, const std::string& squadId,
         std::vector<Line>& out);
 
+    // "Squad default (package, package)": the template's packages
+    std::string squadDefaultLabel(const std::string& squadId);
+
     // the package's name ("" -> "Squad default")
     std::string packageName(const std::string& packageId);
 

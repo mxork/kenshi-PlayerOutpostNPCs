@@ -4,6 +4,7 @@
 #include "Log.h"
 #include "Settings.h"
 #include "Test.h"
+#include "Visitors.h"
 
 __declspec(dllexport) void startPlugin()
 {
@@ -19,6 +20,7 @@ __declspec(dllexport) void startPlugin()
     installWipeLog();
     installImport();
     merchant::install();
+    visitors::install();
     test::install();
     ponlog::always(LogLine("loaded"));
     ponlog::flush();

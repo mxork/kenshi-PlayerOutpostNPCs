@@ -1434,7 +1434,9 @@ namespace
     // is not settled (CLAUDE.md). The hook corrects the result before the
     // loader goes on: a building made from a saved state with a residents
     // template and a saved non-player owner, that came out as the player's,
-    // is given back to its saved owner.
+    // is given back to its saved owner. Also any other building made from a
+    // saved state in a player town (Transfer ownership, which gives no
+    // residents template): the save keeps its owner as well.
 
     GameData* sehBuildingState(GameSaveState* s)
     {
@@ -1450,10 +1452,13 @@ namespace
         GameSaveState*, Building*, bool, bool, bool, int, bool);
     CreateBuilding createBuilding_orig;
 
-    void restoreSavedOwner(Building* b, GameSaveState* saveState)
+    void restoreSavedOwner(Building* b, GameSaveState* saveState, TownBase* town)
     {
         GameData* state = sehBuildingState(saveState);
-        if (!state || sval(state, "residents template").empty() || !b->isThePlayer())
+        if (!state || !b->isThePlayer())
+            return;
+        bool resident = !sval(state, "residents template").empty();
+        if (!resident && !inPlayerTown(b) && !merchant::playerTownFaction(town))
             return;
         std::string ownerId = sval(state, "owner faction ID");
         Faction* owner = ownerId.empty() || !ou || !ou->factionMgr ? NULL
@@ -1464,14 +1469,18 @@ namespace
         hand h(b);
         bool disowned = player && squads::own(player->factionOwnerships, h, false);
         bool set = sehSetFaction(b, owner);
-        ponlog::event(LogLine("load_owner").s("building", b->getName())
+        ponlog::event(LogLine("load_owner").s("building", b->getName()).b("resident", resident)
             .s("saved_owner", factionName(owner)).b("disowned", disowned).b("set_ok", set)
             .b("player_after", b->isThePlayer()));
+        // a piece of furniture (transferred alone) is done; a house is
+        // remembered for its furniture loaded after it
+        if (b->isFurnitureOrDoor())
+            return;
         if (!isOurs(b))
             s_ours.push_back(h);
         // furniture loaded before the house got its owner back
         claimFurniture(b, owner, "load");
-        if (s_imported)
+        if (s_imported && resident)
             queueRefill(b);
     }
 
@@ -1530,7 +1539,7 @@ namespace
         // residents template); createdFurniture takes it.
         if (saveState && !furnitureOf && !isDoorOf && !isIndoorsOf)
         {
-            restoreSavedOwner(b, saveState);
+            restoreSavedOwner(b, saveState, town);
         }
         // furniture made after its house (reload, a preset): the house's faction
         createdFurniture(b, furnitureOf, isIndoorsOf, saveState);
@@ -1561,6 +1570,40 @@ namespace merchant
     // are made one per frame, after an evict that could not yet see them.
     // (The resident squad need not be loaded: evict destroys unloaded
     // platoons, and the interior's groups are found whether loaded or not.)
+    bool makesSomeone(GameData* squad)
+    {
+        return spawnsSomeone(squad);
+    }
+
+    // someone who is not an animal: a leader, random characters, or a
+    // "squad"/"squad2" slot that can spawn (animal squads such as "Beak
+    // Squad" fill only "animals"/"animals2")
+    bool makesPerson(GameData* squad)
+    {
+        if (!squad)
+            return false;
+        const Ogre::vector<GameDataReference>::type* leader =
+            squad->getReferenceListIfExists("leader");
+        if (leader && !leader->empty())
+            return true;
+        const Ogre::vector<GameDataReference>::type* animals =
+            squad->getReferenceListIfExists("animals");
+        const Ogre::vector<GameDataReference>::type* animals2 =
+            squad->getReferenceListIfExists("animals2");
+        std::vector<SlotRef> refs;
+        slotRefs(squad, refs);
+        for (size_t i = 0; i < refs.size(); ++i)
+        {
+            if (refs[i].list && (refs[i].list == animals || refs[i].list == animals2))
+                continue;
+            int low = 0, high = 0;
+            slotRange(squad, refs[i], low, high);
+            if (high > 0)
+                return true;
+        }
+        return false;
+    }
+
     bool factoryIdle()
     {
         return ou && ou->theFactory && ou->theFactory->todoList.empty();
@@ -1600,6 +1643,85 @@ namespace merchant
         return evictable(b) && residents(b) != NULL;
     }
 
+    // ---- Transfer / Return ownership (user, 2026-12-14). Transfer: a
+    // building of the player's in a player town. Return: one an NPC faction
+    // owns there that Evict does not apply to (no residents template), so a
+    // transfer can be undone. Furniture of a resident house belongs to the
+    // house's faction and goes back with Evict.
+    bool transferable(Building* b)
+    {
+        return b && !b->imADoor && !b->residentSquadTemplate && inPlayerTown(b);
+    }
+
+    // houses and gates take residents instead (user, 2026-12-14): the
+    // buildings Add resident is for, finished or not
+    bool offerTransfer(Building* b)
+    {
+        return transferable(b) && b->isThePlayer() && !b->myInterior && !sehIsGate(b);
+    }
+
+    bool offerReturn(Building* b)
+    {
+        if (!transferable(b) || b->isThePlayer())
+            return false;
+        Building* house = sehFurnitureParent(b);
+        return !(house && house != b && house->residentSquadTemplate);
+    }
+
+    bool returnToPlayer(Building* b)
+    {
+        Faction* player = playerFaction();
+        return player && player->data && transfer(b, player->data->stringID);
+    }
+
+    bool transfer(Building* b, const std::string& factionId)
+    {
+        Faction* f = ou && ou->factionMgr && !factionId.empty()
+            ? ou->factionMgr->getFactionByStringID(factionId) : NULL;
+        Faction* player = playerFaction();
+        if (!b || !f || !player || (f == player ? !offerReturn(b) : !offerTransfer(b)))
+        {
+            ponlog::always(LogLine("transfer_failed").s("building", b ? b->getName() : "")
+                .s("faction", factionId).b("found", f != NULL));
+            return false;
+        }
+        Faction* before = b->getFaction();
+        bool toPlayer = f == player;
+        hand h(b);
+        // as evict: the player's faction first, then the ownerships take it;
+        // to an NPC faction the ownerships drop it first, as add does
+        bool owned = false, set = false;
+        if (toPlayer)
+        {
+            set = sehSetFaction(b, f);
+            owned = squads::own(player->factionOwnerships, h, true);
+        }
+        else
+        {
+            owned = squads::own(player->factionOwnerships, h, false);
+            set = sehSetFaction(b, f);
+        }
+        // a house's furniture goes with it (setFaction passes the faction
+        // on; the player's ownerships are kept in step here)
+        int furniture = claimFurniture(b, f, "transfer", true);
+        sehNotify(b);
+        // s_ours: its furniture gets the house's faction again after a load
+        SameBuilding same = { b };
+        s_ours.erase(std::remove_if(s_ours.begin(), s_ours.end(), same), s_ours.end());
+        if (!toPlayer && !b->isFurnitureOrDoor())
+            s_ours.push_back(h);
+        ponlog::always(LogLine("transfer").s("building", b->getName())
+            .s("from", factionName(before)).s("to", factionName(f)).b("ownerships", owned)
+            .b("set_ok", set).i("furniture_changed", furniture)
+            .b("player_after", b->isThePlayer()));
+        return set;
+    }
+
+    std::string ownerName(Building* b)
+    {
+        return b ? factionName(b->getFaction()) : "";
+    }
+
     void selected(Building* b)
     {
         // compared by pointer: comparing hands let this log every frame
@@ -1616,6 +1738,9 @@ namespace merchant
             .b("interior_object_member", b->isAnInteriorObject)
             .b("template", b->residentSquadTemplate != NULL)
             .b("offer_add", add).b("offer_evict", evict).b("evictable", evictable(b))
+            .b("offer_transfer", offerTransfer(b)).b("offer_return", offerReturn(b))
+            .b("in_player_town", inPlayerTown(b)).b("has_interior", b->myInterior != NULL)
+            .s("town", b->getTown() ? b->getTown()->getName() : "")
             .b("factory_idle", factoryIdle()).b("interior_loaded", sehInteriorLoaded(b)));
         // the full description only for buildings the buttons are for:
         // describe() calls virtuals other kinds of building may not be ready for
@@ -1656,6 +1781,31 @@ namespace merchant
         return own && factionId(own) == faction && squadDesignation(d) != BD_NONE;
     }
 
+    std::set<std::string> factionsWithSquads();
+
+    // For a faction no town places squads for and with no squad of its own
+    // with a role (one shown by "Show unlisted factions"): its own squads of
+    // any role, and every squad without a faction (they take the chosen one).
+    bool eligibleWide(GameData* d, const std::string& faction)
+    {
+        if (!spawnsSomeone(d))
+            return false;
+        Faction* own = ownFaction(d);
+        return !own || factionId(own) == faction;
+    }
+
+    // eligible, or eligibleWide when the faction has nothing eligible
+    struct Eligibility
+    {
+        bool wide;
+        explicit Eligibility(const std::string& faction)
+            : wide(!faction.empty() && !factionsWithSquads().count(faction)) {}
+        bool operator()(GameData* d, const std::string& faction) const
+        {
+            return wide ? eligibleWide(d, faction) : eligible(d, faction);
+        }
+    };
+
     // the factions with something to offer
     std::set<std::string> factionsWithSquads()
     {
@@ -1688,19 +1838,34 @@ namespace merchant
         return d >= 0 && d < 12 ? names[d] : "?";
     }
 
+    int relationToPlayer(const std::string& factionId)
+    {
+        Faction* player = playerFaction();
+        Faction* f = ou && ou->factionMgr && !factionId.empty()
+            ? ou->factionMgr->getFactionByStringID(factionId) : NULL;
+        if (!player || !f || !f->relations)
+            return 0;
+        if (f->relations->isEnemy(player))
+            return -1;
+        return f->relations->isAlly(player) ? 1 : 0;
+    }
+
     // As the game's factions screen (FactionsScreen::update, 0x498ed0), less
     // its "known to the player" test: not "not real", not the generation
     // template; and not the player's; and with a squad to offer.
-    void factionOptions(bool showAllied, bool showNeutral, bool showHostile,
-        std::vector<Option>& out, int& chosen)
+    void factionOptions(const FactionFilter& filter, std::vector<Option>& out, int& chosen)
     {
+        bool showAllied = filter.allied, showNeutral = filter.neutral,
+            showHostile = filter.hostile;
         out.clear();
         chosen = -1;
         if (!ou || !ou->factionMgr)
             return;
         Faction* player = playerFaction();
         const lektor<Faction*>* all = ou->factionMgr->getAllFactions();
-        std::set<std::string> merchants = factionsWithSquads();
+        std::set<std::string> merchants;
+        if (filter.needSquads && !filter.unlisted)
+            merchants = factionsWithSquads();
         int hostileHidden = 0, neutralHidden = 0, alliedHidden = 0, unreal = 0, noMerchants = 0;
         std::string odd;
         for (uint32_t i = 0; all && i < all->size(); ++i)
@@ -1708,12 +1873,13 @@ namespace merchant
             Faction* f = (*all)[i];
             if (!f || !f->data || f->isThePlayer())
                 continue;
-            if (f->notARealFaction || f->data->stringID == "GENERATION_TEMPLATE_FACTION")
+            if (!filter.unlisted && (f->notARealFaction
+                || f->data->stringID == "GENERATION_TEMPLATE_FACTION"))
             {
                 ++unreal;
                 continue;
             }
-            if (!merchants.count(f->data->stringID))
+            if (filter.needSquads && !filter.unlisted && !merchants.count(f->data->stringID))
             {
                 ++noMerchants;
                 continue;
@@ -1745,12 +1911,21 @@ namespace merchant
             out.push_back(o);
         }
         std::sort(out.begin(), out.end(), byLabel);
+        // the player's faction first, when asked for (Transfer ownership)
+        if (filter.player && player && player->data)
+        {
+            Option o;
+            o.id = player->data->stringID;
+            o.label = player->getName() + " (you)";
+            out.insert(out.begin(), o);
+        }
         for (size_t i = 0; i < out.size(); ++i)
             if (out[i].id == g_settings.faction)
                 chosen = static_cast<int>(i);
         if (chosen < 0 && !out.empty())
             chosen = 0;
-        ponlog::event(LogLine("faction_options").i("count", static_cast<long>(out.size()))
+        ponlog::event(LogLine("faction_options").b("unlisted", filter.unlisted)
+            .b("need_squads", filter.needSquads).i("count", static_cast<long>(out.size()))
             .i("not_real", unreal).i("no_merchants", noMerchants).i("hostile_hidden", hostileHidden)
             .i("neutral_hidden", neutralHidden).i("allied_hidden", alliedHidden)
             .b("show_allied", showAllied).b("show_neutral", showNeutral)
@@ -1764,13 +1939,14 @@ namespace merchant
         if (!ou)
             return;
         buildPlacements();
+        Eligibility ok(faction);
         int count[12] = { 0 };
         lektor<GameData*> all;
         ou->gamedata.getDataOfType(all, SQUAD_TEMPLATE);
         for (uint32_t i = 0; i < all.size(); ++i)
         {
             GameData* d = all[i];
-            if (!eligible(d, faction))
+            if (!ok(d, faction))
                 continue;
             int r = squadDesignation(d);
             if (r >= 0 && r < 12)
@@ -1803,12 +1979,13 @@ namespace merchant
         if (!ou)
             return;
         buildPlacements();
+        Eligibility ok(faction);
         lektor<GameData*> all;
         ou->gamedata.getDataOfType(all, SQUAD_TEMPLATE);
         for (uint32_t i = 0; i < all.size(); ++i)
         {
             GameData* d = all[i];
-            if (!eligible(d, faction) || squadDesignation(d) != designation)
+            if (!ok(d, faction) || squadDesignation(d) != designation)
                 continue;
             Option o;
             o.id = d->stringID;
@@ -1821,7 +1998,8 @@ namespace merchant
                 chosen = static_cast<int>(i);
         if (chosen < 0 && !out.empty())
             chosen = 0;
-        ponlog::event(LogLine("squad_options").s("faction", faction).i("designation", designation)
+        ponlog::event(LogLine("squad_options").s("faction", faction).b("wide", ok.wide)
+            .i("designation", designation)
             .i("count", static_cast<long>(out.size())).i("chosen", chosen));
     }
 

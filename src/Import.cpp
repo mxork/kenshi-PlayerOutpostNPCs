@@ -13,6 +13,9 @@
 //     createBuilding hook (Merchant.cpp, restoreSavedOwner) gives back.
 //     The houses of a zone file are found in one pass over its building
 //     collection, on the first owner call of each importPlayerBuildings.
+//     Also every building without residents owned by another faction in a
+//     player town (Transfer ownership), and furniture of another faction
+//     inside a building of a player town.
 // (b) importGame is hooked to mark the session as imported (cleared by a
 //     normal load); restoreSavedOwner then queues the house and
 //     merchant::frame refills it the way Add does (merchant::setImported),
@@ -21,6 +24,7 @@
 #include "Hook.h"
 #include "Log.h"
 #include "Merchant.h"
+#include "Visitors.h"
 
 #include <kenshi/Faction.h>
 #include <kenshi/GameData.h>
@@ -161,7 +165,7 @@ namespace
     bool s_scanned = false;        // this zone file's houses found
     std::string s_zoneFile;
     std::set<const GameData::ObjectInstance*> s_carry;
-    int s_carriedHouses = 0, s_carriedPieces = 0;
+    int s_carriedHouses = 0, s_carriedPieces = 0, s_carriedTransferred = 0;
 
     GameData* sehCollection(GameDataContainer* zone)
     {
@@ -301,10 +305,48 @@ namespace
             ++pieces;
         }
         s_carriedPieces += pieces;
+        // Transfer ownership (Merchant.cpp): a building without residents
+        // that the player gave to another faction, in a player town (its own
+        // saved town; for a piece of furniture, its house's)
+        std::map<SavedHandle, bool> inPlayerTown;  // building handle -> its town is the player's
+        for (Instances::iterator it = col->instances.begin(); it != col->instances.end(); ++it)
+        {
+            GameData* s = stateOf(zone, &it->second);
+            if (!s)
+                continue;
+            SavedHandle th = savedHandle(s, "town");
+            TownBase* t = th.type == TOWN_HANDLE_TYPE ? savedTown(th) : NULL;
+            Faction* tf = t ? sehTownFaction(t) : NULL;
+            inPlayerTown[savedHandle(s, "handle")] = tf && tf->isPlayer;
+        }
+        int transferred = 0;
+        for (Instances::iterator it = col->instances.begin(); it != col->instances.end(); ++it)
+        {
+            if (s_carry.count(&it->second) || it->second.refID.empty())
+                continue;
+            GameData* s = stateOf(zone, &it->second);
+            if (!s || !sval(s, "residents template").empty())
+                continue;
+            std::string owner = sval(s, "owner faction ID");
+            if (owner.empty() || (player && player->data && owner == player->data->stringID))
+                continue;
+            SavedHandle where = bval(s, "is inside building") ? savedHandle(s, "isInsideBuilding")
+                : savedHandle(s, "handle");
+            std::map<SavedHandle, bool>::const_iterator w = inPlayerTown.find(where);
+            if (w == inPlayerTown.end() || !w->second)
+                continue;
+            s_carry.insert(&it->second);
+            ++transferred;
+            ponlog::event(LogLine("import_transferred").s("zone", s_zoneFile)
+                .s("name", sval(s, "name")).s("owner", owner)
+                .b("inside", bval(s, "is inside building")));
+        }
+        s_carriedTransferred += transferred;
         ponlog::event(LogLine("import_scan").s("zone", s_zoneFile)
             .i("instances", static_cast<long>(col->instances.size()))
             .i("resident_houses", residentHouses)
-            .i("carried_houses", static_cast<long>(houses.size())).i("carried_pieces", pieces));
+            .i("carried_houses", static_cast<long>(houses.size())).i("carried_pieces", pieces)
+            .i("transferred", transferred));
     }
 
     bool sehScan(GameDataContainer* zone)
@@ -341,13 +383,16 @@ namespace
     int importGame_hook(void* self, const std::string& location, const std::string& name,
         int flags)
     {
-        s_carriedHouses = s_carriedPieces = 0;
+        s_carriedHouses = s_carriedPieces = s_carriedTransferred = 0;
         s_saveDir = location + name + "/";
         ponlog::always(LogLine("import_start").s("name", name).i("flags", flags));
         merchant::setImported(true);
+        visitors::clearAll();
+        visitors::setImporting(true);
         int r = importGame_orig(self, location, name, flags);
+        visitors::setImporting(false);
         ponlog::always(LogLine("import_end").i("result", r).i("carried_houses", s_carriedHouses)
-            .i("carried_pieces", s_carriedPieces));
+            .i("carried_pieces", s_carriedPieces).i("carried_transferred", s_carriedTransferred));
         ponlog::flush();
         return r;
     }
@@ -355,6 +400,7 @@ namespace
     int loadGame_hook(void* self, const std::string& location, const std::string& name)
     {
         merchant::setImported(false);
+        visitors::clearAll();
         return loadGame_orig(self, location, name);
     }
 

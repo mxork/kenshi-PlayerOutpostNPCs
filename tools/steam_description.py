@@ -1,5 +1,6 @@
 """Writes steam_description.txt (Steam markup) from README.md, without the
-Building section, plus a source link. Usage: python3 -I tools/steam_description.py"""
+Building section and the sections in LEAVE_OUT (Steam's 8000 characters),
+plus a source link. Usage: python3 -I tools/steam_description.py"""
 import re
 
 SOURCE = 'https://github.com/mxork/kenshi-PlayerOutpostNPCs'
@@ -77,6 +78,19 @@ def convert(md):
 
 md = open('README.md', encoding='utf-8').read()
 md = md.split('\n## Building')[0].rstrip()
+# sections only on GitHub (user, 2026-12-14): a heading line to the next
+# heading of the same or a higher level
+LEAVE_OUT = ('Town squads', 'Transferring ownership')
+out, skip = [], None
+for line in md.split('\n'):
+    h = re.match(r'(#+) (.*)', line)
+    if h and skip is not None and len(h.group(1)) <= skip:
+        skip = None
+    if h and h.group(2).strip() in LEAVE_OUT:
+        skip = len(h.group(1))
+    if skip is None:
+        out.append(line)
+md = '\n'.join(out).rstrip()
 if SOURCE not in md:
     md += '\n\n[Source](%s) (GPLv3).\n' % SOURCE
 open('steam_description.txt', 'w', encoding='utf-8').write(convert(md))
