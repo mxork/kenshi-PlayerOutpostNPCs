@@ -9,12 +9,9 @@
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
 
-// "Shop trade adv" (the vanilla general store, vendor list "trade goods") run
-// by the Traders Guild. Debug logging is off by default.
 // showButtons, showAiButton, outdoorWork, showVisitorButton,
-// showTransferButton, squad, faction, preset, debugLog (in the struct's order)
-Settings g_settings = { true, false, false, false, false, "1174-gamedata.base",
-    "1088-gamedata.base", "", false };
+// showTransferButton, debugLog (in the struct's order)
+Settings g_settings = { true, false, false, false, false, false };
 
 namespace
 {
@@ -53,8 +50,7 @@ void loadSettings()
         if (equals == std::string::npos)
             continue;
         std::string key = trim(line.substr(0, equals));
-        std::string text = trim(line.substr(equals + 1));
-        int value = std::atoi(text.c_str());
+        int value = std::atoi(line.c_str() + equals + 1);
         if (key == "showButtons")
             g_settings.showButtons = value != 0;
         else if (key == "showAiButton")
@@ -65,12 +61,6 @@ void loadSettings()
             g_settings.showVisitorButton = value != 0;
         else if (key == "showTransferButton")
             g_settings.showTransferButton = value != 0;
-        else if (key == "squad")
-            g_settings.squad = text;
-        else if (key == "faction")
-            g_settings.faction = text;
-        else if (key == "preset")
-            g_settings.preset = text;
         else if (key == "debugLog")
             g_settings.debugLog = value != 0;
     }
@@ -84,9 +74,6 @@ void saveSettings()
          << "outdoorWork=" << (g_settings.outdoorWork ? 1 : 0) << "\n"
          << "showVisitorButton=" << (g_settings.showVisitorButton ? 1 : 0) << "\n"
          << "showTransferButton=" << (g_settings.showTransferButton ? 1 : 0) << "\n"
-         << "squad=" << g_settings.squad << "\n"
-         << "faction=" << g_settings.faction << "\n"
-         << "preset=" << g_settings.preset << "\n"
          << "debugLog=" << (g_settings.debugLog ? 1 : 0) << "\n";
     if (!file)
         ErrorLog("PlayerOutpostNPCs: could not save settings.ini");

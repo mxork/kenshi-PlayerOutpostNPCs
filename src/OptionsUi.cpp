@@ -1,4 +1,4 @@
-// A button on the last tab (MODS) of Kenshi's options screen opens our settings
+// A button on the MODS tab of Kenshi's options screen opens our settings
 // window, as sparring-redux and RE_Kenshi do: whether the Add resident / Evict
 // line shows in a building's panel, debug logging, and under "Experimental" the
 // Resident AI line, residents working the player town's outdoor machines and
@@ -7,6 +7,7 @@
 #include "Log.h"
 #include "Settings.h"
 
+#include <kenshi/gui/DatapanelGUI.h>
 #include <kenshi/gui/OptionsWindow.h>
 
 #include <mygui/MyGUI_Button.h>
@@ -20,7 +21,10 @@
 #include <mygui/MyGUI_Window.h>
 
 #include <cstdio>
+#include <cstring>
 #include <string>
+
+#include <excpt.h>
 
 namespace
 {
@@ -188,14 +192,40 @@ namespace
             placeOpenButton(button);
     }
 
+    // whether a tab's panel is the game's mod list (its name is not translated)
+    bool sehIsModsPanel(DatapanelGUI* panel)
+    {
+        __try { return panel && std::strcmp(panel->panelName.c_str(), "Active_Mods") == 0; }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+}
+
+// Other mods may add tabs after MODS, so it is found by its panel. -1 if none.
+int modsTabIndex(MyGUI::TabControl* tabs)
+{
+    for (size_t i = 0; i < tabs->getItemCount(); ++i)
+    {
+        DatapanelGUI** panel = tabs->getItemDataAt<DatapanelGUI*>(i, false);
+        if (panel && sehIsModsPanel(*panel))
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
+namespace
+{
     void (*create_orig)(OptionsWindow*);
     void create_hook(OptionsWindow* self)
     {
         create_orig(self);
         MyGUI::TabControl* tabs = self->tabs;
-        if (!tabs || tabs->getItemCount() == 0)
+        const int count = tabs ? static_cast<int>(tabs->getItemCount()) : 0;
+        const int mods = count ? modsTabIndex(tabs) : -1;
+        ponlog::always(LogLine("options_tab").i("index", mods).i("count", count));
+        if (count == 0)
             return;
-        MyGUI::TabItem* modsTab = tabs->getItemAt(tabs->getItemCount() - 1);
+        // the last tab if the MODS panel is not found
+        MyGUI::TabItem* modsTab = tabs->getItemAt(mods >= 0 ? mods : count - 1);
         if (modsTab->findWidget(OPEN_BUTTON))
             return;
         MyGUI::Button* button = modsTab->createWidgetReal<MyGUI::Button>("Kenshi_Button1",

@@ -16,7 +16,6 @@
 
 #include "Hook.h"
 #include "Log.h"
-#include "Settings.h"
 #include "Squads.h"
 #include "Work.h"
 
@@ -59,6 +58,11 @@ namespace merchant
 
 namespace
 {
+    // What the picker starts on: "Shop trade adv" (the vanilla general store,
+    // vendor list "trade goods") run by the Traders Guild.
+    const char* const DEFAULT_SQUAD = "1174-gamedata.base";
+    const char* const DEFAULT_FACTION = "1088-gamedata.base";
+
     // ---- engine calls behind SEH: no C++ objects with destructors in these
 
     bool sehSetupLevelData(Building* b, Faction* f, GameData* squad,
@@ -557,21 +561,14 @@ namespace
             .i("found", static_cast<long>(presets.size())));
     }
 
-    // The default preset: the settings' if this building has it; else a shop
-    // preset (flagged "is shop", or named like one), most objects first; -1 if
-    // none.
+    // The default preset: a shop preset (flagged "is shop", or named like
+    // one), most objects first; -1 if none.
     int defaultPreset(const std::vector<Preset>& presets)
     {
         int best = -1;
         for (size_t i = 0; i < presets.size(); ++i)
         {
             const Preset& p = presets[i];
-            if (!g_settings.preset.empty())
-            {
-                if (p.name == g_settings.preset)
-                    return static_cast<int>(i);
-                continue;
-            }
             std::string n = lower(p.name);
             bool shopLike = p.shop || n.find("shop") != std::string::npos
                 || n.find("trade") != std::string::npos;
@@ -649,7 +646,7 @@ namespace
     }
 
     // The faction the building goes to: the squad's own, else the chosen one,
-    // else the settings'.
+    // else the default.
     Faction* buildingFaction(GameData* squad, const std::string& chosenId)
     {
         Faction* own = ownFaction(squad);
@@ -659,7 +656,7 @@ namespace
             return NULL;
         Faction* chosen = chosenId.empty() ? NULL
             : ou->factionMgr->getFactionByStringID(chosenId);
-        return chosen ? chosen : ou->factionMgr->getFactionByStringID(g_settings.faction);
+        return chosen ? chosen : ou->factionMgr->getFactionByStringID(DEFAULT_FACTION);
     }
 
     std::string factionId(Faction* f)
@@ -1920,7 +1917,7 @@ namespace merchant
             out.insert(out.begin(), o);
         }
         for (size_t i = 0; i < out.size(); ++i)
-            if (out[i].id == g_settings.faction)
+            if (out[i].id == DEFAULT_FACTION)
                 chosen = static_cast<int>(i);
         if (chosen < 0 && !out.empty())
             chosen = 0;
@@ -1994,7 +1991,7 @@ namespace merchant
         }
         std::sort(out.begin(), out.end(), byLabel);
         for (size_t i = 0; i < out.size(); ++i)
-            if (out[i].id == g_settings.squad)
+            if (out[i].id == DEFAULT_SQUAD)
                 chosen = static_cast<int>(i);
         if (chosen < 0 && !out.empty())
             chosen = 0;

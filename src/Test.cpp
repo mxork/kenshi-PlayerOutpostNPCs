@@ -24,8 +24,12 @@
 #include <kenshi/GameData.h>
 #include <kenshi/SaveManager.h>
 #include <kenshi/Town.h>
+#include <kenshi/gui/OptionsWindow.h>
 #include <kenshi/gui/TitleScreen.h>
 #include <kenshi/util/hand.h>
+
+#include <mygui/MyGUI_TabControl.h>
+#include <mygui/MyGUI_TabItem.h>
 
 #include <windows.h>
 
@@ -1470,7 +1474,38 @@ namespace
         return true;
     }
 
+    // the options window: our button is on the MODS tab, which is still found
+    // when another mod's tab comes after it
+    bool caseOptionsTab(Case& c)
+    {
+        OptionsWindow* w = OptionsWindow::getSingleton();
+        if (c.step == 0)
+        {
+            if (w)
+                w->show(true);
+            next(c);
+            return false;
+        }
+        if (inStep(c) < 1000)
+            return false;
+        MyGUI::TabControl* tabs = w ? w->tabs : NULL;
+        const int mods = tabs && tabs->getItemCount() ? modsTabIndex(tabs) : -1;
+        check(c, "mods_tab_found", mods >= 0);
+        if (mods >= 0)
+        {
+            check(c, "button_on_mods_tab",
+                tabs->getItemAt(mods)->findWidget("PlayerOutpostNPCsOpen") != NULL);
+            tabs->addItem("PON test");
+            check(c, "found_with_tab_after", modsTabIndex(tabs) == mods);
+            tabs->removeItemAt(tabs->getItemCount() - 1);
+        }
+        if (w)
+            w->show(false);
+        return true;
+    }
+
     Case s_cases[] = {
+        { "options_tab", caseOptionsTab, 0, 0, 0 },
         { "fixtures", caseFixtures, 0, 0, 0 },
         { "transfer_A", caseTransferA, 0, 0, 0 },
         { "transfer_W", caseTransferW, 0, 0, 0 },
